@@ -118,11 +118,12 @@ function piAgentFile(setup: Setup, a: Agent): EmittedFile {
 /**
  * Emits the spawn extension (string literal `PI_SUBAGENT_EXTENSION`, NEVER read from
  * disk at emission time — `emit()` stays pure, BACKEND-CONTRACT). "Generated" header
- * pointing to the repository's real source file (not a `setup/…` path: this
- * extension is NOT derived from the IR, it is a fixed artefact of the emitter package).
+ * naming the published package as the origin (not a `setup/…` path: this extension is
+ * NOT derived from the IR, it is a fixed artefact shipped with the emitter, and the
+ * consuming project does not hold the compiler's source tree).
  */
 function piSubagentExtensionFile(): EmittedFile {
-  const header = generatedHeaderFor('packages/emitter-pi/src/subagent-runtime.ts', 'slash');
+  const header = generatedHeaderFor('@jbr589/magcc (emitter-pi)', 'slash');
   return {
     path: '.pi/extensions/magcc-subagents/index.ts',
     contents: `${header}\n${PI_SUBAGENT_EXTENSION}`,

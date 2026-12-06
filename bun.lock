@@ -15,7 +15,7 @@
     },
     "packages/cli": {
       "name": "@jbr589/cli",
-      "version": "0.1.0",
+      "version": "0.1.1",
       "dependencies": {
         "@jbr589/core": "workspace:*",
         "@jbr589/emitter-claude-code": "workspace:*",

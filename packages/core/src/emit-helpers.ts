@@ -189,6 +189,29 @@ export function isReadOnly(a: Agent): boolean {
 }
 
 /**
+ * Read-only INTENT gap (lint, IR-SPEC §6.2). Applies to a RESOLVED agent (after `extends` and
+ * composition — never at parse time) whose `access` is declared (at least one key), which is not
+ * `isReadOnly`, and which grants NO write right (no non-empty list under `write`/`edit`) while
+ * leaving `write` and/or `edit` undeclared: it then reads like a read-only agent but is NOT one
+ * (an undeclared key never restricts writes). Returns the undeclared keys (`[]` = nothing to
+ * report). A fine-grained scope (any non-empty `write`/`edit` list) never reports. Every read goes
+ * through `Array.isArray`: a non-list value (`null`, a string) counts as undeclared, never throws.
+ * Pure: no I/O.
+ */
+export function readOnlyIntentGap(a: Agent): Array<'write' | 'edit'> {
+  const acc = a.access as Record<string, unknown> | null | undefined;
+  if (!acc || typeof acc !== 'object' || Array.isArray(acc) || Object.keys(acc).length === 0) return [];
+  if (isReadOnly(a)) return [];
+  const write = Array.isArray(acc.write) ? acc.write : undefined;
+  const edit = Array.isArray(acc.edit) ? acc.edit : undefined;
+  if ((write && write.length > 0) || (edit && edit.length > 0)) return [];
+  const missing: Array<'write' | 'edit'> = [];
+  if (!write) missing.push('write');
+  if (!edit) missing.push('edit');
+  return missing;
+}
+
+/**
  * Effective capabilities: removes `write`/`edit` if the agent is read-only.
  * `shell` is KEPT — a read-only agent (reviewer, scout) always
  * needs bash for read-only `git diff`/`git log`/grep (a deny-write agent

@@ -331,7 +331,7 @@ describe('6. Spawn extension (.pi/extensions/magcc-subagents/index.ts)', () => {
     expect(emitPiAgents(setupOf({}))).toEqual([]);
   });
 
-  test('setup with agents → the extension is emitted ONLY ONCE, generated header specific to the source repository', () => {
+  test('setup with agents → the extension is emitted ONLY ONCE, generated header naming the published package', () => {
     const a = parseAgent(`---
 id: some-agent
 description: "d"
@@ -342,11 +342,36 @@ Body.`, 'some-agent');
     const files = emitPiAgents(setupOf({ agents: [a] }));
     const ext = files.filter((f) => f.path === '.pi/extensions/magcc-subagents/index.ts');
     expect(ext.length).toBe(1);
-    expect(ext[0]!.contents).toContain(
-      '// Generated from packages/emitter-pi/src/subagent-runtime.ts — do not edit by hand.',
+    expect(ext[0]!.contents.split('\n')[0]).toBe(
+      '// Generated from @jbr589/magcc (emitter-pi) — do not edit by hand.',
     );
     expect(ext[0]!.contents).toContain('pi.registerTool');
     expect(ext[0]!.contents).not.toContain('pi-subagents'); // zero third-party npm dependency
+  });
+
+  test('self-contained: the emitted extension never points at the compiler repository (law, scans the emitted file)', () => {
+    // The consuming project holds only the generated output, never the compiler's source
+    // tree: a comment citing a compiler file, doc section or ADR would dangle there.
+    const a = parseAgent(`---
+id: some-agent
+description: "d"
+tier: standard
+capabilities: [read]
+---
+Body.`, 'some-agent');
+    const files = emitPiAgents(setupOf({ agents: [a] }));
+    const ext = files.find((f) => f.path === '.pi/extensions/magcc-subagents/index.ts')!;
+    const forbidden: RegExp[] = [
+      /packages\//,
+      /source repository/,
+      /BACKEND-CONTRACT/,
+      /IR-SPEC/,
+      /section \d/i,
+      /ADR-\d/,
+    ];
+    for (const re of forbidden) {
+      expect(re.test(ext.contents), `emitted extension matches ${re}`).toBe(false);
+    }
   });
 
   test('hardened extension: timeout, throw/details contract, zero rejected status field, zero ~/.magcc', () => {

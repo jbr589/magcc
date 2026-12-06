@@ -26,7 +26,7 @@ import {
   setupFeatureDemands, isRecognizedPipelineCondition,
   projectDependencyGraph, dependencyTargetGaps,
   orphanCandidates, gitattributesContents, GITATTRIBUTES_PATH,
-  guardrailSymbolCandidates,
+  guardrailSymbolCandidates, readOnlyIntentGap,
   type Setup, type SetupRaw, type Agent, type Command, type Hook, type HookLib, type McpServer,
   type Pipeline, type Memory, type ModelPolicy, type Emitter, type EmitterOptions, type EmittedFile,
   type DepRef, type Guardrail,
@@ -520,6 +520,25 @@ function warnEffortPolicyCoverage(setup: Setup): void {
   );
 }
 
+/**
+ * Read-only intent lint (IR-SPEC §6.2): an agent (RESOLVED — after `extends`/composition) that
+ * declares `access`, grants no write/edit right, but leaves `write` and/or `edit` undeclared reads
+ * like a read-only agent yet is NOT one (`isReadOnly` needs BOTH lists empty). Separate from
+ * `capabilities()` (no new token): a lint on the setup, like `warnEffortPolicyCoverage`. Advisory
+ * only — output and exit code unchanged.
+ */
+function warnReadOnlyIntent(setup: Setup): void {
+  for (const a of setup.agents) {
+    const gap = readOnlyIntentGap(a);
+    if (gap.length === 0) continue;
+    console.warn(
+      `WARN: agent "${a.id}": access grants no write/edit but leaves ${gap.join(' and ')} undeclared ` +
+      `→ NOT read-only (writes allowed on every target); declare write: [] and edit: [] for read-only, ` +
+      `or write: ["**"] and edit: ["**"] for full access.`,
+    );
+  }
+}
+
 // ─── Stale-guardrail WARN gate ────────────────────────────────────────────────
 // DEFAULT file extensions scanned when looking for a symbol cited by a guardrail — same spirit as
 // the `applies_to` list of §8.3 (code + config, never binaries). A project EXTENDS this list
@@ -778,6 +797,7 @@ export function runBuild(dir: string, opts: BuildOptions = {}): BuildResult {
   const { setup, outBase, emitters, keep, ownGuardrails, guardrailExtensions, emitOptions, extendsDir } = resolveProjectSetup(dir);
   warnCapabilityGaps(setup, emitters);
   warnEffortPolicyCoverage(setup);
+  warnReadOnlyIntent(setup);
   warnDependencyTargetGaps(setup, emitters);
   warnGuardrailSymbolGaps(dir, ownGuardrails, guardrailExtensions);
   const files = emitAll(setup, emitters, emitOptions);
@@ -923,6 +943,7 @@ export function runCheck(dir: string): number {
   const { setup, emitters, outBase, files, drift, keep, ownGuardrails, guardrailExtensions } = checkProjectDrift(dir);
   warnCapabilityGaps(setup, emitters);
   warnEffortPolicyCoverage(setup);
+  warnReadOnlyIntent(setup);
   warnDependencyTargetGaps(setup, emitters);
   warnGuardrailSymbolGaps(dir, ownGuardrails, guardrailExtensions);
   if (drift.length) {

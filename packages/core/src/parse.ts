@@ -58,6 +58,35 @@ function validateCapabilities(raw: unknown, owner: string): Capability[] {
   return out;
 }
 
+/**
+ * Validates an agent `access` block at parse time (IR-SPEC §6.2). `undefined` (absent) →
+ * `undefined`, no WARN. Not an object (`null`, a string, a list) → WARN + dropped. Each of the
+ * `read`/`write`/`edit` keys that is not a list of strings (an empty YAML value gives `null`,
+ * `write: "**"` a string) → WARN + that KEY is dropped, i.e. it counts as "not declared"; the other
+ * keys are kept. A valid entry is returned unchanged (same keys, same order).
+ */
+function validateAccess(raw: unknown, owner: string): Access | undefined {
+  if (raw === undefined) return undefined;
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
+    console.warn(`WARN: ${owner}: "access" is not a mapping of read/write/edit lists → ignored (explicit loss, P2).`);
+    return undefined;
+  }
+  const src = raw as Record<string, unknown>;
+  const out: Access = {};
+  for (const key of Object.keys(src)) {
+    if (key !== 'read' && key !== 'write' && key !== 'edit') {
+      (out as Record<string, unknown>)[key] = src[key];
+      continue;
+    }
+    const v = src[key];
+    if (Array.isArray(v) && v.every((x) => typeof x === 'string')) out[key] = v as string[];
+    else console.warn(
+      `WARN: ${owner}: access.${key} is not a list of strings → dropped, treated as not declared (explicit loss, P2).`,
+    );
+  }
+  return out;
+}
+
 /** Validates a required `tier`: falls back to `fallback` + WARN if outside the vocabulary. */
 function validateTier(raw: unknown, owner: string, fallback: Tier): Tier {
   if (raw === undefined || raw === null) return fallback;
@@ -251,7 +280,7 @@ export function parseAgent(md: string, fallbackId: string): Agent {
     effort: validateOptionalEffort(fm.effort, `agent "${id}"`),
     capabilities: validateCapabilities(fm.capabilities, `agent "${id}"`),
     capabilitiesExplicit: fm.capabilities !== undefined,
-    access: fm.access as Access | undefined,
+    access: validateAccess(fm.access, `agent "${id}"`),
     mcp: fm.mcp as string[] | undefined,
     body: m[2].trim(),
     extends: (fm.extends as string | undefined) || undefined,

@@ -4,6 +4,32 @@ All notable changes to `@jbr589/magcc` are documented here. The project follows
 Semantic Versioning; while the version is `0.x`, a breaking change to the
 IR format or to the CLI bumps the minor version and a fix bumps the patch version.
 
+## [0.1.1] - 2026-12-06
+
+### Added
+
+- A `WARN` at build and check time when an agent declares an `access` block that grants no write
+  or edit right but leaves `write` and/or `edit` undeclared: such an agent reads like a read-only
+  one but is not (an undeclared list restricts nothing). The message proposes `write: []` and
+  `edit: []` for read-only, or `write: ["**"]` and `edit: ["**"]` for full access.
+- A malformed `access` is now discarded with a `WARN` at parse time instead of being cast
+  silently: a `read`, `write` or `edit` key that is not a list of strings (for instance a bare
+  `write:` or `write: "**"`) counts as undeclared, and an `access` that is not a mapping is ignored.
+- README: a "Status per target" section, a link to a real worked example
+  ([`jbr-orchestrator`](https://github.com/jbr589/jbr-orchestrator)), a "Development history"
+  section, and a section on `[guardrails] scan_extensions`, which shipped in 0.1.0 but was until
+  now documented only in the specification.
+
+### Changed
+
+- The pi subagent extension that `magcc build` emits (`.pi/extensions/magcc-subagents/index.ts`) no
+  longer refers to the compiler's own repository, and its generated header changes. **A project that
+  consumes magcc sees a drift on `.pi/extensions/magcc-subagents/index.ts` until it runs `magcc build`
+  again.**
+- `examples/minimal` and the "Try it" example: the `reader` and `reviewer` agents are now read-only
+  (`write: []` and `edit: []`) instead of declaring `read` alone.
+- `docs/ADR-001-compiler-stack.md` now lists pi among the targets.
+
 ## [0.1.0] - 2026-12-06
 
 First release of the compiler as a single npm package.

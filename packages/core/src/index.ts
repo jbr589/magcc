@@ -35,7 +35,7 @@ export {
   generatedHeader, generatedHeaderFor, yamlString,
   CLAUDE_TOOLS, OPENCODE_TOOLS, claudeToolsForCapabilities,
   HOOK_EVENT_ORDER, CLAUDE_EVENTS, OPENCODE_EVENTS, claudeMatcher, opencodeMatchTools,
-  renderGuardrailsBody, isReadOnly, effectiveCapabilities, opencodePermission,
+  renderGuardrailsBody, isReadOnly, readOnlyIntentGap, effectiveCapabilities, opencodePermission,
 } from './emit-helpers';
 
 export {

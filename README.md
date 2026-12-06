@@ -41,6 +41,8 @@ tier: standard
 capabilities: [read, search]
 access:
   read: ["**"]
+  write: []
+  edit: []
 ---
 You read the requested code and report a concise summary. You modify no file.
 EOT
@@ -179,6 +181,40 @@ Finer points that a token cannot carry:
   is. A path-guard hook is the documented mitigation.
 - The emission option `packages` (extension packages for pi) is not part of the IR. It comes from
   an `emit-options.toml` next to `setup/`; without it, pi gets no `.pi/settings.json`.
+- Read-only means `write: []` and `edit: []`; `read` alone restricts nothing about writing, and
+  the build warns when an agent has an `access` block that grants no write or edit but leaves them
+  undeclared.
+
+## Status per target
+
+| Target | Status |
+| --- | --- |
+| Claude Code | The author's primary harness; compiled and checked by the tests and the zero-drift check. |
+| opencode | Compiled and checked by the tests and the zero-drift check. |
+| pi | Compiled and checked by the tests and the zero-drift check; exercised only through a manual test bench; not used day to day as a primary harness. |
+
+## Guardrail symbol scan
+
+`build` and `check` warn when a guardrail owned by the project cites, between backticks, a symbol
+or a path that is not found in the repository. The scan reads files with a default set of
+extensions: `.py .ts .js .mjs .cjs .toml .json .sh .yml .yaml`. A project whose symbols live in
+other file types extends that set in its `setup.toml`:
+
+```toml
+[guardrails]
+scan_extensions = [".lua", ".sql"]
+```
+
+The list is **additive**: it extends the default set and never replaces it. An entry must have the
+form `.ext` (a dot, then letters, digits, `_`, `+` or `-`); an invalid entry, or a value that is
+not an array, is dropped with a `WARN`. The gate only warns; it never changes the emitted files.
+See `docs/IR-SPEC.md` (sections 8.3 and 11bis.4).
+
+## A worked example
+
+[`jbr-orchestrator`](https://github.com/jbr589/jbr-orchestrator) is a real multi-harness setup
+compiled with `magcc` (release `v0.1.0`): 7 agents, 3 commands, guardrails, hooks and a loss matrix,
+generated for the three targets from one neutral source.
 
 ## Limits
 
@@ -221,6 +257,13 @@ bun install --frozen-lockfile
 bun run check           # typecheck, tests, example parity, bundle built and run under Node
 bun run build           # builds packages/cli/dist/magcc.mjs (the published bundle)
 ```
+
+## Development history
+
+`magcc` has been developed in a private repository since July 2026. This public repository is a
+mirror rebuilt by a release tool at each version, so its history starts at the first public
+release; earlier work is not visible here, and the changelog lists what changed from one release to
+the next.
 
 ## Language and contributions
 

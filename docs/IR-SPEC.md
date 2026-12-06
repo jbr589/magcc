@@ -329,6 +329,18 @@ a *declarative per-subagent* equivalent. IR mapping:
 > permission system, so the emitted hooks (§7) remain the **only** real safety net for a
 > scope that `access` cannot express natively.
 
+> **Declaring a read-only agent.** An agent is read-only only when **both** `write: []` **and**
+> `edit: []` are declared. A key left undeclared never restricts anything, so `access: { read:
+> ["**"] }` alone does **not** make an agent read-only: writes stay allowed on every target. To
+> catch this mistake, the build and `check` print a `WARN` for any resolved agent (after `extends`
+> and composition) whose `access` is declared, grants no write right (no non-empty list under
+> `write` or `edit`) and leaves `write` and/or `edit` undeclared; the message names the missing
+> key(s). A fine-grained scope (`write: ["docs/**"]`) never triggers it, and neither does an agent
+> that inherits `write: []`/`edit: []` from its base. The lint is advisory (output and exit code are
+> unchanged) and is not a `capabilities()` token. Malformed values are never cast silently: an
+> `access` that is not a mapping, or a `read`/`write`/`edit` key that is not a list of strings, is
+> dropped at parse time with a `WARN`, and a dropped key counts as undeclared.
+
 ---
 
 ## 7. `hook` entity (`hooks/<id>.toml` + `hooks/impl/<id>.mjs`)

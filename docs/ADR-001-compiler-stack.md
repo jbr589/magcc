@@ -9,7 +9,7 @@ nature: DECISION (ADR)
 # ADR-001 — Compiler implementation language & stack
 
 ADR. Fixes **what the compiler is written in**: the compiler that turns the neutral IR
-(`IR-SPEC.md`) into per-backend setups (Claude Code, opencode; a local Agent SDK target is a future one, V2, not emitted today).
+(`IR-SPEC.md`) into per-backend setups (Claude Code, opencode and pi; a local Agent SDK target is a future one, V2, not emitted today).
 It does not concern the *authoring format* (= the IR, already specified), but the **code of the
 generator**: resolver, emitters, CLI, tests.
 

@@ -159,8 +159,7 @@ const COMMAND_HEADER = '<!-- Generated from setup/commands/c1.md — do not edit
 const GUARDRAILS_HEADER = '<!-- Generated from setup/memory/guardrails/ — do not edit by hand. -->';
 const HOOK_BODY_HEADER = '// Generated from setup/hooks/impl/h1.mjs — do not edit by hand.';
 const HOOK_DECLARATION_HEADER = '// Generated from setup/hooks/h1.toml — do not edit by hand.';
-const SUBAGENT_RUNTIME_HEADER =
-  '// Generated from packages/emitter-pi/src/subagent-runtime.ts — do not edit by hand.';
+const SUBAGENT_RUNTIME_HEADER = '// Generated from @jbr589/magcc (emitter-pi) — do not edit by hand.';
 
 describe('4. emitters: exact header in every output with comments', () => {
   test('claude-code: agent, command, guardrails and hook body', () => {
