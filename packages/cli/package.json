@@ -1,0 +1,14 @@
+{
+  "name": "@jbr589/cli",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": { ".": "./src/index.ts" },
+  "dependencies": {
+    "@jbr589/core": "workspace:*",
+    "@jbr589/emitter-claude-code": "workspace:*",
+    "@jbr589/emitter-opencode": "workspace:*",
+    "@jbr589/emitter-pi": "workspace:*",
+    "smol-toml": "^1.3.1"
+  }
+}

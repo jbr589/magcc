@@ -1,0 +1,26 @@
+{
+  "name": "magcc",
+  "version": "0.1.0",
+  "description": "magcc: define an agentic setup once, compile it to Claude Code, opencode and pi.",
+  "private": true,
+  "license": "Apache-2.0",
+  "type": "module",
+  "workspaces": [
+    "packages/*"
+  ],
+  "scripts": {
+    "build": "bun packages/cli/build.mjs",
+    "pack": "bun run build && cd packages/cli/dist && bun pm pack",
+    "test": "bun test",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "check": "bun run typecheck && bun test packages/core packages/cli packages/emitter-claude-code packages/emitter-opencode packages/emitter-pi && bun packages/cli/src/bin.ts check examples/minimal && bun packages/cli/src/bin.ts check fixtures/composition/overlay && bun -e \"const fs=require('fs');const v=JSON.parse(fs.readFileSync('packages/cli/package.json','utf8')).version;const s=/VERSION = '([^']+)'/.exec(fs.readFileSync('packages/cli/src/version.ts','utf8'))?.[1];const c=/^## \\\\[?([0-9]+\\\\.[0-9]+\\\\.[0-9]+[^\\\\] \\\\n]*)/m.exec(fs.readFileSync('CHANGELOG.md','utf8'))?.[1];if(v!==s||v!==c){console.error('version mismatch: package.json='+v+' version.ts='+s+' CHANGELOG.md='+c);process.exit(1)}\" && bun run build && node packages/cli/dist/magcc.mjs check examples/minimal"
+  },
+  "dependencies": {
+    "yaml": "^2.6.0",
+    "smol-toml": "^1.3.1"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.3.14",
+    "typescript": "^5.7.0"
+  }
+}

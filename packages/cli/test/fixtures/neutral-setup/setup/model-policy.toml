@@ -1,0 +1,28 @@
+# model-policy.toml — neutral compiler fixture (neutral tier -> concrete model, per provider).
+default_provider = "anthropic"
+
+[tiers.anthropic]
+fast     = "model-fast-1"
+standard = "model-standard-1"
+deep     = "model-deep-1"
+
+[efforts.anthropic]
+standard = "high"
+deep     = "high"
+
+[tiers.github-copilot]
+fast     = "github-copilot/model-fast-1"
+standard = "github-copilot/model-standard-1"
+
+[fallbacks.github-copilot]
+deep = "standard"
+
+[tiers.deepseek]
+fast     = "deepseek-fast-1"
+standard = "deepseek-standard-1"
+
+[fallbacks.deepseek]
+deep = "standard"
+
+[efforts.deepseek]
+standard = "high"

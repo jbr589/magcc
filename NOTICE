@@ -1,0 +1,12 @@
+magcc — Copyright 2026 Joffray Braga
+
+Licensed under the Apache License, Version 2.0 (see LICENSE).
+
+This product includes software developed by third parties. Their notices follow.
+
+Bundled components. The published package `@jbr589/magcc` inlines two libraries into its single
+file `magcc.mjs`: `yaml` (ISC licence) and `smol-toml` (BSD-3-Clause licence). Their licence texts
+are reproduced as is in `THIRD_PARTY_NOTICES.md`, which ships with the package.
+
+Development tools. The TypeScript compiler and the Bun type definitions are used to build and
+check this repository; they are not part of the published package.

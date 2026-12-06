@@ -1,0 +1,19 @@
+# fixtures/composition/overlay/setup/model-policy.toml — PARTIAL override of
+# the base's policy (IR-SPEC §11bis.2): KEY-BY-KEY merge, never a block
+# REPLACE. `default_provider` wins if declared; `tiers.<provider>.<tier>`
+# merges provider by provider, tier by tier — the keys absent here stay
+# inherited VERBATIM from the base (e.g. `tiers.anthropic.*`, `fallbacks.*`).
+#
+# `default_provider` is now consumed by the Claude Code emitter (IR-SPEC §5.1):
+# it keys `resolveEffort` on `policy.default_provider` to choose WHICH
+# `[efforts.<provider>]` table applies. The override here therefore ALSO switches the
+# efforts table — from `[efforts.anthropic]` (base) to `[efforts.github-copilot]`, absent
+# from this overlay (and from the base): observable consequence, NO `effort:` field on the
+# composed Claude Code agents (see `fixtures/composition/out/.claude/agents/*.md`).
+# `tiers.github-copilot.standard`, for its part, IS consumed by the opencode emitter:
+# the override is observable in `fixtures/composition/out/.opencode/agent/*.md`
+# (`model: github-copilot/gpt-5.1` on every "standard" tier agent).
+default_provider = "github-copilot"
+
+[tiers.github-copilot]
+standard = "github-copilot/gpt-5.1"

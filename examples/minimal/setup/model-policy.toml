@@ -1,0 +1,24 @@
+# model-policy.toml: maps each neutral tier to a concrete model, per provider.
+# The ids below are placeholders: replace them with the models your harness exposes.
+default_provider = "anthropic"
+
+[tiers.anthropic]
+fast     = "model-fast-1"
+standard = "model-standard-1"
+deep     = "model-deep-1"
+
+# Optional default reasoning effort per tier (targets that cannot express it report a loss).
+[efforts.anthropic]
+standard = "high"
+deep     = "high"
+
+# opencode resolves the same tiers for each provider it can target.
+[tiers.github-copilot]
+fast     = "github-copilot/model-fast-1"
+standard = "github-copilot/model-standard-1"
+deep     = "github-copilot/model-deep-1"
+
+[tiers.deepseek]
+fast     = "deepseek-fast-1"
+standard = "deepseek-standard-1"
+deep     = "deepseek-deep-1"

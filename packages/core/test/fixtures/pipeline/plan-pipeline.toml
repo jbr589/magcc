@@ -1,0 +1,59 @@
+# Neutral fixture: "from idea to plan" pipeline — capture → triage → promotion to a plan.
+# Used by the V1 execution tests (topological order, conditional routing) and by the TOML round trip.
+[pipeline]
+id          = "plan-pipeline"
+description = "From idea to plan: capture → triage → promotion to an action plan via planner-agent."
+
+# Pick decision: promote the captured idea to a plan, or leave it as a draft.
+[state.promote]
+type    = "enum"
+values  = ["yes", "no"]
+default = "no"
+
+[[node]]
+id   = "start"
+type = "start"
+
+[[node]]
+id    = "capture"
+type  = "command"
+ref   = "idea"
+label = "Capture the idea"
+
+[[node]]
+id    = "triage"
+type  = "branch"
+label = "Idea ripe to promote?"
+
+[[node]]
+id    = "plan"
+type  = "command"
+ref   = "plan-action"
+agent = "planner-agent"
+label = "Promote to plan"
+
+[[node]]
+id   = "end"
+type = "end"
+
+[[edge]]
+from = "start"
+to   = "capture"
+
+[[edge]]
+from = "capture"
+to   = "triage"
+
+[[edge]]
+from      = "triage"
+to        = "plan"
+condition = "promote == 'yes'"
+
+[[edge]]
+from      = "triage"
+to        = "end"
+condition = "promote == 'no'"
+
+[[edge]]
+from = "plan"
+to   = "end"

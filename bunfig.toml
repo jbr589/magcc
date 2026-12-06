@@ -1,0 +1,6 @@
+# `bun test` (repository root) scans recursively by default. Without this scope it would also
+# pick up the web UI's Vitest/Angular specs (`web/src/**/*.spec.ts`), which fail under bun (no
+# zone.js patch, no TestBed init). The compiler's tests all live under `packages/**/test/*.test.ts`;
+# the web UI's own tests run through its own `npm test`.
+[test]
+root = "./packages"

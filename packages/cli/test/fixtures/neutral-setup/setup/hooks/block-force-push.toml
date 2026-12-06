@@ -1,0 +1,6 @@
+id          = "block-force-push"
+description = "Blocks a forced push launched by the agent."
+event       = "pre-tool"
+match       = ["shell"]
+impl        = "impl/block-force-push.mjs"
+contract    = "block-on-exit-2"

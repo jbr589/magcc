@@ -1,0 +1,11 @@
+# fixtures/composition/overlay/setup.toml — INPUT manifest (IR-SPEC §11bis.4),
+# NEVER emitted. This demonstration project EXTENDS fixtures/composition/base/ and emits to
+# fixtures/composition/out/ — the folder of TRACKED projections that serves as the
+# composition parity fixture (guarded by `magcc check fixtures/composition/overlay`).
+
+[setup]
+extends = "../base"
+
+[emit]
+out = "../out"
+# targets omitted → the 3 current targets (claude-code, opencode, pi), as the current default.
