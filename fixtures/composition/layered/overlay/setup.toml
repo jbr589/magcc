@@ -1,0 +1,23 @@
+# fixtures/composition/layered/overlay/setup.toml — INPUT manifest (IR-SPEC §11bis.4 and
+# §11bis.10), NEVER emitted. This demonstration project LAYERS a private-style overlay onto
+# fixtures/composition/base/ and emits to fixtures/composition/layered/out/ (tracked projections,
+# guarded by `magcc check fixtures/composition/layered/overlay`).
+#
+# It shows the three layering gestures:
+#   - `exclude`   : entries of the base that must NOT be emitted;
+#   - `overrides` : entries of the base the overlay REPLACES on purpose (strict mode: any other
+#                   REPLACE would warn);
+#   - an overlay agent that `extends` a base agent which is itself excluded (refine, then hide
+#                   the original).
+
+[setup]
+extends = "../../base"
+exclude = [
+  "agent:scout-agent",
+  "command:commit-message",
+  "guardrail:commit-message-convention",
+]
+overrides = ["agent:reviewer-agent"]
+
+[emit]
+out = "../out"

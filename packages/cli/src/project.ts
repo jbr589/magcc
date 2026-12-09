@@ -26,10 +26,10 @@ import {
   setupFeatureDemands, isRecognizedPipelineCondition,
   projectDependencyGraph, dependencyTargetGaps,
   orphanCandidates, gitattributesContents, GITATTRIBUTES_PATH,
-  guardrailSymbolCandidates, readOnlyIntentGap,
+  guardrailSymbolCandidates, readOnlyIntentGap, parseEntryRefs,
   type Setup, type SetupRaw, type Agent, type Command, type Hook, type HookLib, type McpServer,
   type Pipeline, type Memory, type ModelPolicy, type Emitter, type EmitterOptions, type EmittedFile,
-  type DepRef, type Guardrail,
+  type DepRef, type Guardrail, type EntryRef, type Layering,
 } from '@jbr589/core';
 import { claudeEmitter } from '@jbr589/emitter-claude-code';
 import { opencodeEmitter } from '@jbr589/emitter-opencode';
@@ -263,6 +263,81 @@ export interface SetupManifest {
    * symbols cited by the guardrails — ADDED to `GUARDRAIL_SEARCH_EXTENSIONS`, never replacing
    * them. Invalid entries are already dropped (WARN) here. */
   guardrailExtensions: string[];
+  /** `[setup] exclude` (IR-SPEC §11bis.10): validated references to entries of the base to drop.
+   * `undefined` = key absent (or unusable, already WARNed). */
+  exclude?: EntryRef[];
+  /** `[setup] overrides` (IR-SPEC §11bis.10): declared REPLACEs. Its PRESENCE (even `[]`) = strict mode. */
+  overrides?: EntryRef[];
+}
+
+/**
+ * Closed vocabulary of `setup.toml` (IR-SPEC §11bis.4): a table or key outside this table is
+ * WARNed and dropped, never honoured nor cast in silence.
+ */
+const MANIFEST_VOCABULARY: Readonly<Record<string, readonly string[]>> = {
+  setup: ['extends', 'exclude', 'overrides'],
+  emit: ['out', 'targets', 'options', 'keep'],
+  guardrails: ['scan_extensions'],
+};
+
+/** Describes a TOML value for a diagnostic (`a string`, `an array`, …). */
+function describeType(v: unknown): string {
+  if (Array.isArray(v)) return 'an array';
+  if (v === null) return 'null';
+  return typeof v === 'object' ? 'a table' : `a ${typeof v}`;
+}
+
+/** Structural key: a missing value is fine, a value of the wrong type is a HARD error. */
+function manifestString(table: Record<string, unknown>, tableName: string, key: string, manifestPath: string): string | undefined {
+  const v = table[key];
+  if (v === undefined) return undefined;
+  if (typeof v !== 'string') {
+    throw new Error(`${manifestPath}: [${tableName}] ${key} must be a string (got ${describeType(v)}) — build refused.`);
+  }
+  return v;
+}
+
+/**
+ * Keeps a table of the manifest as a plain record, after warning about every key outside the
+ * closed vocabulary. A known name that is not a table → WARN + treated as empty.
+ */
+function manifestTable(raw: Record<string, unknown>, name: string, manifestPath: string): Record<string, unknown> {
+  const v = raw[name];
+  if (v === undefined) return {};
+  if (typeof v !== 'object' || v === null || Array.isArray(v)) {
+    console.warn(`WARN: ${manifestPath}: [${name}] must be a table (got ${describeType(v)}) — ignored.`);
+    return {};
+  }
+  const table = v as Record<string, unknown>;
+  for (const key of Object.keys(table)) {
+    if (!MANIFEST_VOCABULARY[name].includes(key)) {
+      console.warn(
+        `WARN: ${manifestPath}: [${name}] ${key}: unknown key — dropped. ` +
+        `Valid keys: ${MANIFEST_VOCABULARY[name].join(', ')}.`,
+      );
+    }
+  }
+  return table;
+}
+
+/**
+ * `[setup] exclude` / `[setup] overrides`: a non-array → WARN, key ignored (`undefined`);
+ * an array → references validated by the core (`parseEntryRefs`, WARN + drop).
+ */
+function manifestRefs(
+  table: Record<string, unknown>, key: 'exclude' | 'overrides', manifestPath: string, hasExtends: boolean,
+): EntryRef[] | undefined {
+  const v = table[key];
+  if (v === undefined) return undefined;
+  if (!Array.isArray(v)) {
+    console.warn(`WARN: ${manifestPath}: [setup] ${key} must be an array of "<kind>:<id>" strings (got ${describeType(v)}) — ignored.`);
+    return undefined;
+  }
+  if (!hasExtends) {
+    console.warn(`WARN: ${manifestPath}: [setup] ${key} has no effect without [setup] extends (nothing is composed) — ignored.`);
+    return undefined;
+  }
+  return parseEntryRefs(v, `${manifestPath}: [setup] ${key}`);
 }
 
 /**
@@ -298,18 +373,45 @@ function parseGuardrailExtensions(value: unknown, manifestPath: string): string[
 export function loadSetupManifest(dir: string): SetupManifest | undefined {
   const manifestPath = join(dir, 'setup.toml');
   if (!existsSync(manifestPath)) return undefined;
-  const raw = parseToml(readFileSync(manifestPath, 'utf8')) as {
-    setup?: { extends?: string };
-    emit?: { out?: string; targets?: string[]; keep?: string[]; options?: string };
-    guardrails?: { scan_extensions?: unknown };
-  };
-  const extendsDir = raw.setup?.extends ? resolve(dir, raw.setup.extends) : undefined;
-  const out = raw.emit?.out ? resolve(dir, raw.emit.out) : dir;
-  const optionsPath = raw.emit?.options ? resolve(dir, raw.emit.options) : undefined;
+  const raw = parseToml(readFileSync(manifestPath, 'utf8')) as Record<string, unknown>;
+  for (const name of Object.keys(raw)) {
+    if (!Object.hasOwn(MANIFEST_VOCABULARY, name)) {
+      console.warn(
+        `WARN: ${manifestPath}: [${name}]: unknown table — dropped. ` +
+        `Valid tables: ${Object.keys(MANIFEST_VOCABULARY).map((t) => `[${t}]`).join(', ')}.`,
+      );
+    }
+  }
+  const setupTable = manifestTable(raw, 'setup', manifestPath);
+  const emitTable = manifestTable(raw, 'emit', manifestPath);
+  const guardrailsTable = manifestTable(raw, 'guardrails', manifestPath);
+
+  const extendsValue = manifestString(setupTable, 'setup', 'extends', manifestPath);
+  if (extendsValue === '') {
+    console.warn(`WARN: ${manifestPath}: [setup] extends: empty value — ignored (nothing is composed).`);
+  }
+  const outValue = manifestString(emitTable, 'emit', 'out', manifestPath);
+  const optionsValue = manifestString(emitTable, 'emit', 'options', manifestPath);
+  const targetsValue = emitTable.targets;
+  if (targetsValue !== undefined && !Array.isArray(targetsValue)) {
+    throw new Error(`${manifestPath}: [emit] targets must be an array of target ids (got ${describeType(targetsValue)}) — build refused.`);
+  }
+
+  const extendsDir = extendsValue ? resolve(dir, extendsValue) : undefined;
+  const out = outValue ? resolve(dir, outValue) : dir;
+  const optionsPath = optionsValue ? resolve(dir, optionsValue) : undefined;
+  const exclude = manifestRefs(setupTable, 'exclude', manifestPath, extendsDir !== undefined);
+  const overrides = manifestRefs(setupTable, 'overrides', manifestPath, extendsDir !== undefined);
+
   // `keep`: paths RELATIVE to outBase, dropped one by one if invalid (WARN + drop, never a
   // silent cast). An absolute or upward (`..`) path is refused: `keep` declares an exception
-  // INSIDE the output tree, not elsewhere.
-  const keep = (Array.isArray(raw.emit?.keep) ? raw.emit.keep : []).filter((k) => {
+  // INSIDE the output tree, not elsewhere. A non-array `keep` → WARN, key ignored.
+  let keepValue: unknown[] = [];
+  if (emitTable.keep !== undefined) {
+    if (Array.isArray(emitTable.keep)) keepValue = emitTable.keep;
+    else console.warn(`WARN: ${manifestPath}: [emit] keep must be an array of relative paths (got ${describeType(emitTable.keep)}) — ignored.`);
+  }
+  const keep = keepValue.filter((k): k is string => {
     if (typeof k !== 'string' || !k.trim()) {
       console.warn(`WARN: [emit] keep: non-string or empty entry dropped (${JSON.stringify(k)}).`);
       return false;
@@ -321,11 +423,15 @@ export function loadSetupManifest(dir: string): SetupManifest | undefined {
     return true;
   });
 
-  const guardrailExtensions = parseGuardrailExtensions(raw.guardrails?.scan_extensions, manifestPath);
+  const guardrailExtensions = parseGuardrailExtensions(guardrailsTable.scan_extensions, manifestPath);
 
   let emitters = EMITTERS;
-  if (raw.emit?.targets) {
-    const picked = raw.emit.targets.flatMap((id) => {
+  if (targetsValue) {
+    const picked = (targetsValue as unknown[]).flatMap((id) => {
+      if (typeof id !== 'string') {
+        console.warn(`WARN: ${manifestPath}: [emit] targets: non-string entry ${JSON.stringify(id)} — dropped.`);
+        return [];
+      }
       const e = EMITTERS.find((em) => em.id() === id);
       if (e) return [e];
       console.warn(
@@ -336,13 +442,13 @@ export function loadSetupManifest(dir: string): SetupManifest | undefined {
     });
     if (picked.length === 0) {
       throw new Error(
-        `${manifestPath}: [emit] targets (${raw.emit.targets.join(', ')}) designates NO ` +
+        `${manifestPath}: [emit] targets (${(targetsValue as unknown[]).join(', ')}) designates NO ` +
         `valid target — build refused (never a silently empty output).`,
       );
     }
     emitters = picked;
   }
-  return { extendsDir, optionsPath, out, emitters, keep, guardrailExtensions };
+  return { extendsDir, optionsPath, out, emitters, keep, guardrailExtensions, exclude, overrides };
 }
 
 /**
@@ -445,7 +551,12 @@ export function resolveProjectSetup(dir: string): {
     const rawBase = loadSetupRaw(manifest.extendsDir);
     const rawOverlay = loadSetupRaw(overlayDir, { policyOptional: true });
     ownGuardrails = rawOverlay.memory?.guardrails ?? [];
-    raw = composeSetups(rawBase, rawOverlay);
+    // Layering mode (IR-SPEC §11bis.10): only when `[setup] exclude` or `overrides` is present AND valid.
+    // Without either, the call is the historical one (no widened pool, no new check).
+    const layering: Layering | undefined = manifest.exclude || manifest.overrides
+      ? { exclude: manifest.exclude ?? [], ...(manifest.overrides ? { overrides: manifest.overrides } : {}) }
+      : undefined;
+    raw = layering ? composeSetups(rawBase, rawOverlay, layering) : composeSetups(rawBase, rawOverlay);
     console.log(`composition: base "${manifest.extendsDir}" ⊕ overlay "${overlayDir}".`);
   } else {
     raw = loadSetupRaw(overlayDir);

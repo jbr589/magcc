@@ -1106,6 +1106,18 @@ discarded at resolution, like `extends` / `capabilitiesExplicit`). It lives only
 | A merged base itself declares `extends` (depth > 1) | **hard ERROR** | `resolveSetupInheritance` (core) — transitive inheritance unsupported, unchanged |
 | `memory.knowledge.id` == an `mcp/<id>` of the **composed setup** | **hard ERROR** | `resolveMemoryKnowledge` (core), evaluated **once** post-compose: a legitimate knowledge ↔ same-named MCP server collision |
 | Two entities **of different kinds** producing the **same emitted path** | **hard ERROR** | `assertNoPathCollisions` (CLI), unchanged, on the **composed** setup |
+| `exclude` / `overrides` reference malformed, or with a `kind` outside the closed table | **WARN + dropped** | closed vocabulary validated at parse (11bis.10), never a silent cast |
+| `exclude` of an entry **absent from the base** | **WARN** (dead exclusion) | the exclusion has nothing to remove; reported, never silent |
+| `exclude` of an entry the overlay **also declares** | **WARN** (moot) | the overlay already replaces the entry; to replace, declare it in `overrides` |
+| `exclude` of a `hookLib` still imported by an emitted hook | **hard ERROR** | the hook would be emitted broken, and a guard that no longer imports fails open |
+| Strict mode (`overrides` key present): a REPLACE **not declared** in `overrides` | **WARN** | names the `<kind>:<id>`; opt-in, see 11bis.10 |
+| Strict mode: a **dead** `overrides` declaration (id absent from the base, or from the overlay) | **WARN** | a declaration with no REPLACE behind it |
+| Layering mode: **id collision in the widened `extends` pool**, targeted by an `extends` | **hard ERROR** | the parent would be ambiguous; the message names both entries |
+| Layering mode: id collision in the widened pool, **not targeted** | **WARN** | latent ambiguity, no parent depends on it; names both entries |
+| Neither `exclude` nor `overrides` in `setup.toml` | behaviour unchanged | no layering check is added: a setup written before layering keeps its verdict |
+| `setup.toml` table or key **outside the closed vocabulary** | **WARN + dropped** | 11bis.4 |
+| Wrong type on `[setup] extends` / `[emit] out` / `[emit] options` (not a string) or `[emit] targets` (not an array) | **hard ERROR** | dropping the key would silently change the build (an uncomposed build, or one to every target) |
+| `exclude` / `overrides` / `keep` not an array; a non-string entry of `targets` | **WARN**, key or entry ignored | never a silent cast |
 
 > **Intra-collection** collisions cannot arise from the merge: each composed
 > collection is an **index by key** (one `id`/`name` = one entry). **Per-side**
@@ -1128,6 +1140,10 @@ The **orthogonal** knobs below each **defaulting to the current behaviour**:
 # Path to the BASE setup (content directory carrying model-policy.toml, agents/, …).
 # Relative to setup.toml, or absolute. Absent → no composition (a single setup).
 extends = "../../profiles/base"
+# Entries of the base to drop / to declare replaced (11bis.10). Both optional.
+# Each is a reference "<kind>:<id>"; kinds: agent, command, hook, hookLib, mcp, pipeline, guardrail.
+exclude = ["agent:architect", "hookLib:shared.mjs"]
+overrides = ["command:review"]
 
 [emit]
 # OUTPUT directory. Relative to setup.toml, or absolute (allows emitting outside the repository).
@@ -1140,6 +1156,9 @@ targets = ["claude-code", "opencode", "pi"]
 # Emission OPTIONS file (§11bis.6). Relative to setup.toml, or absolute.
 # Absent → default lookup (<project>/emit-options.toml, then the base's).
 options = "emit-options.toml"
+
+# Paths WRITTEN BY HAND under the output, kept out of the orphan sweep. Relative to the output.
+keep = ["notes/HAND-WRITTEN.md"]
 
 # Extra file extensions scanned for the symbols cited by guardrails (§8.3).
 # ADDITIVE: extends the default set, never replaces it. Absent → defaults only.
@@ -1159,6 +1178,22 @@ scan_extensions = [".lua", ".sql"]
   (`claude-code`, `opencode`, `pi`). An unknown id → **WARN + dropped**; if the resulting
   set is **empty** → **hard error** (never a build silently without output —
   P2 + P6 "degradable, not mute").
+- `[setup] exclude` / `[setup] overrides`: lists of **entry references** (`<kind>:<id>`) into the
+  base; they switch on the **layering mode** (11bis.10). **Absent** → behaviour unchanged.
+  Without `[setup] extends` they have no effect and emit a **WARN**.
+- `[emit] keep`: list of paths **relative to the output**, written by hand, that the orphan sweep
+  must leave alone. An absolute or upward (`..`) path, a non-string or an empty entry → **WARN +
+  dropped**.
+- **Closed vocabulary.** The admitted tables are `[setup]`, `[emit]` and `[guardrails]`; the
+  admitted keys are `setup.extends|exclude|overrides`, `emit.out|targets|options|keep` and
+  `guardrails.scan_extensions`. A table or key outside this list → **WARN + dropped**, never a
+  silent cast. The WARN names the offending `[table] key`.
+- **Types.** A wrong type on a **structuring** key — `extends`, `out` or `options` not a string,
+  `targets` not an array — is a **hard error**: dropping it would silently produce a build that is
+  not composed, or one that targets every emitter. `exclude`, `overrides` and `keep` that are not
+  arrays → **WARN**, the key is ignored (an ignored `overrides` means strict mode stays off). A
+  non-string entry of `targets` → **WARN + dropped**, like an unknown id (an empty resulting set
+  stays a hard error).
 - `[guardrails] scan_extensions`: list of **extra file extensions** (form `.ext`: a dot then
   letters, digits, `_`, `+` or `-`) scanned by the stale-guardrail symbol gate (§8.3).
   **Additive**: the list extends the default set, it never replaces it. Closed form
@@ -1332,11 +1367,76 @@ in-repo.
 
 Composition is a **build-time transformation** producing an **ordinary flat**
 `Setup`; the existing emitters emit it **as is**. The manifest
-(`extends` / `out` / `targets`) is **consumed, never emitted** → **no** additional feature
-request. `setupFeatureDemands` (core) and the emitters' `capabilities()` stay
+(`extends` / `exclude` / `overrides` / `out` / `targets` / `options` / `keep`) is **consumed, never
+emitted** → **no** additional feature request. The layering mode (11bis.10) changes which entries
+survive the composition, not what an emitter is asked to render: **no** new
+`capabilities()` token. `setupFeatureDemands` (core) and the emitters' `capabilities()` stay
 **unchanged**: **no lossy token** to add. (A feature that a
 target cannot emit falls under the **existing** lossy mechanism — §9, §11 — not under
 composition.)
+
+### 11bis.10 Layering: exclude, overrides, wider `extends` pool
+
+Plain composition (11bis.1-11bis.9) lets an overlay ADD, REPLACE or INHERIT. It has no way to
+**remove** an inherited entry, to **say** that a REPLACE is intended, or to **refine** a base agent
+that the overlay wants to drop. The **layering mode** adds exactly these three, as opt-in keys of the
+`[setup]` table (11bis.4), without any new merge semantics.
+
+**Entry references.** `exclude` and `overrides` are lists of strings `<kind>:<id>`. The first `:`
+separates the kind from the id; the id keeps its dots (`hookLib:shared.mjs`). The closed `kind`
+vocabulary is `agent`, `command`, `hook`, `hookLib`, `mcp`, `pipeline`, `guardrail`; the id of a
+`hookLib` is its `name` (file name, extension included). `knowledge` (single slot) and `policy`
+(key-by-key merge) cannot be referenced. A reference that is not a string, has no `:`, has an empty
+id or a `kind` outside the table is **dropped with a WARN** naming the key and the value. Duplicates
+are collapsed. Validation is a **pure function of the core**; the CLI reads the TOML and hands it the
+raw values.
+
+**`exclude` — remove an inherited entry.** An excluded entry of the base is **not emitted**.
+`exclude` only targets entries of the **base**:
+
+- an entry absent from the base → **WARN** (dead exclusion);
+- an entry the overlay also declares → **WARN** (moot: the overlay already replaces it; use
+  `overrides` to say so);
+- an excluded **agent** stays a valid **`extends` parent** (see below);
+- an excluded `hookLib` that an emitted hook still imports (`./lib/<name>` in its body) is a
+  **hard error**: the hook would be emitted broken. The rule only concerns excluded libs, so no
+  existing setup changes verdict.
+
+**`overrides` — declare the replacements (strict mode).** The mere **presence** of the key switches
+**strict mode** on, an empty list included. In strict mode every REPLACE of a base entry that the
+overlay did not declare in `overrides` emits a **WARN** naming the `<kind>:<id>`, and every **dead**
+declaration (id absent from the base, or from the overlay) emits one too. Without the key, REPLACE
+stays silent, as in 11bis.3: strict mode is **opt-in**, so a setup written before it sees no new
+diagnostic. The existing WARN for a byte-identical override is unchanged.
+
+**The `extends` pool widens.** `composeSetups(base, overlay, layering?)` takes an optional third
+argument `{ exclude: EntryRef[]; overrides?: EntryRef[] }`. **Layering mode** is "this argument is
+present", and the CLI passes it only when `exclude` or `overrides` is present, valid, **and**
+`[setup] extends` is set:
+
+- **Absent** (neither key): the function is **identical** to plain composition. No base agent
+  joins `bases`, no check is added. This is the non-regression invariant.
+- **Present**: the agents of the **base layer**, excluded ones included, join the `extends` pool
+  (`bases`). An overlay agent can therefore refine an agent the overlay itself excluded:
+  `extends: engineer` on a child of an excluded base agent `engineer` merges the base body with the
+  child's sections at the `## ` grain. This is the only way to refine a base agent while dropping
+  the original from the output.
+- **Pool collision.** If an id exists twice in the widened pool (a base agent and an entry of
+  `bases/`), it is a **hard error** when an agent to resolve declares `extends: <that id>` (the
+  parent would be ambiguous; the message names both entries), and a **WARN** otherwise (latent
+  ambiguity, nothing depends on it).
+- **Depth** stays 1: a base agent that itself declares `extends` cannot serve as a parent (the
+  existing error of `resolveSetupInheritance`). Agents of the **overlay** never join the pool: no
+  agent-to-agent inheritance within one layer.
+
+The merge semantics of a refinement are those of `resolveInheritance` (frontmatter key by key, body
+at the `## ` grain), unchanged.
+
+**Shape and neutrality.** The result keeps the `SetupRaw` form and goes through steps 3-5 of 11bis.5
+unchanged. No module is added to the core; no harness name or model id appears in an `EntryRef`; the
+manifest is consumed, never emitted (11bis.9). Without the new keys the output is identical bit for
+bit, and `fixtures/composition/overlay` does not change. The layering is exercised by the sibling
+fixture `fixtures/composition/layered/`.
 
 ---
 

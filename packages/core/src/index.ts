@@ -11,10 +11,11 @@ export type {
   Tier, Effort, BaseCapability, Capability, Access, Agent, ModelPolicy, CommandArg, Command,
   HookEvent, Hook, HookLib, McpServer, GuardrailSeverity, Guardrail, Memory,
   Setup, SetupRaw, EmittedFile, Emitter, EmitterOptions, FeatureDemand,
+  EntryKind, EntryRef, Layering,
 } from './ir-types';
 export {
   BASE_CAPABILITIES, isValidCapability, isValidTier, isValidEffort,
-  isValidHookEvent, isValidGuardrailSeverity,
+  isValidHookEvent, isValidGuardrailSeverity, isValidEntryKind,
 } from './ir-types';
 
 export type { PipelineNodeType, PipelineNode, PipelineEdge, Pipeline } from './pipeline';
@@ -45,7 +46,7 @@ export {
 
 export {
   resolveModel, resolveEffort, resolveMemoryKnowledge, setupFeatureDemands, composeSetups,
-  resolveInheritance, resolveSetupInheritance,
+  resolveInheritance, resolveSetupInheritance, parseEntryRefs,
 } from './resolve';
 
 export {

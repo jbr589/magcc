@@ -4,6 +4,45 @@ All notable changes to `@jbr589/magcc` are documented here. The project follows
 Semantic Versioning; while the version is `0.x`, a breaking change to the
 IR format or to the CLI bumps the minor version and a fix bumps the patch version.
 
+## [0.2.0] - 2026-12-09
+
+### Added
+
+- Layering of a base setup, **experimental** (its semantics may change in a later minor release):
+  - `[setup] exclude` removes entries of the base from the output; an entry absent from the base,
+    or redeclared by the project, is a `WARN`, and an excluded hook library that an emitted hook
+    still imports is an error;
+  - `[setup] overrides` declares the base entries the project replaces on purpose. Its presence,
+    an empty list included, switches on a strict mode in which an undeclared replacement and a
+    dead declaration are each a `WARN`; without the key, nothing changes;
+  - the `extends` pool of agents is widened to the agents of the base, excluded ones included, so
+    a project agent can refine a base agent that the project itself drops;
+  - references are `<kind>:<id>` (`agent`, `command`, `hook`, `hookLib`, `mcp`, `pipeline`,
+    `guardrail`); a malformed one is dropped with a `WARN`;
+  - the fixture `fixtures/composition/layered`, checked with
+    `magcc check fixtures/composition/layered/overlay`, and `docs/IR-SPEC.md` section 11bis.10.
+- A `WARN` when `[setup] extends` is an empty string: it is ignored and nothing is composed
+  (`WARN: <path>/setup.toml: [setup] extends: empty value — ignored (nothing is composed).`).
+- README: sections "Layering a base setup" and "Upgrading from 0.1.x", and a paragraph on the
+  closed vocabulary of `setup.toml`.
+
+### Changed
+
+- `setup.toml` has a closed vocabulary: the tables `[setup]`, `[emit]` and `[guardrails]`, with the
+  keys `extends`, `exclude`, `overrides`, `out`, `targets`, `options`, `keep` and
+  `scan_extensions`. A table or key outside it is dropped with a `WARN`; a known table that is not
+  a table, and a `keep` that is not an array, are a `WARN` too. A wrong type on `extends`, `out`,
+  `options` or `targets` is now an explicit error instead of a crash or a silent default.
+  **A valid 0.1.x setup builds unchanged, with these visible differences: the new `WARN` lines
+  for an unknown table or key, a known table that is not a table, a `keep` that is not an array,
+  an empty `extends` and a non-array `exclude` or `overrides`; an error where `extends`, `out`,
+  `options` or `targets` is `false` or `0`, or `targets` is `""` (0.1.x treated those as absent);
+  and, if the setup has `[setup] extends` and an `exclude` or `overrides` key (ignored in 0.1.x),
+  those keys are now honoured (see Added). This breaking change of the CLI is why the minor
+  version moves; remove or fix the offending key.**
+- A non-string entry of `targets` is reported as "non-string entry" instead of "unknown target"
+  (wording only; it is still dropped).
+
 ## [0.1.1] - 2026-12-06
 
 ### Added

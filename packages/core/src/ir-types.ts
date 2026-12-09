@@ -281,6 +281,38 @@ export function isValidGuardrailSeverity(v: string): v is GuardrailSeverity {
   return v === 'critical' || v === 'important' || v === 'info';
 }
 
+// ─── Layering (IR-SPEC §11bis.10): references to the entries of a base setup ─────────────────
+
+/**
+ * Closed vocabulary of the `kind` of an entry reference (`<kind>:<id>`). `knowledge` (single
+ * slot) and `policy` (key-by-key merge) are deliberately absent: they cannot be excluded.
+ * The id of a `hookLib` is its `name` (file name, `.mjs` included).
+ */
+export type EntryKind = 'agent' | 'command' | 'hook' | 'hookLib' | 'mcp' | 'pipeline' | 'guardrail';
+
+/** A validated reference to one entry of a setup. */
+export interface EntryRef {
+  kind: EntryKind;
+  id: string;
+}
+
+/**
+ * Third argument of `composeSetups`. Its presence switches on the LAYERING mode; the presence
+ * of `overrides` (an empty list counts) switches on the STRICT mode.
+ */
+export interface Layering {
+  /** Entries of the BASE that must not be emitted. */
+  exclude: EntryRef[];
+  /** Entries of the base the overlay replaces on purpose (present → strict mode). */
+  overrides?: EntryRef[];
+}
+
+/** True if `v` belongs to the closed vocabulary of entry kinds. */
+export function isValidEntryKind(v: string): v is EntryKind {
+  return v === 'agent' || v === 'command' || v === 'hook' || v === 'hookLib'
+    || v === 'mcp' || v === 'pipeline' || v === 'guardrail';
+}
+
 /** An IR feature requested by the setup, to be checked against each target's `capabilities()`. */
 export interface FeatureDemand {
   /** Neutral token to look up in `emitter.capabilities()` (e.g. `event:stop`). */

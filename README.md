@@ -81,6 +81,78 @@ magcc check examples/minimal
 directory next to the outputs; an optional `setup.toml` composes a shared base with a per-project
 overlay, picks the output directory and restricts the targets.
 
+`setup.toml` has a **closed vocabulary**. Three tables are admitted: `[setup]` (`extends`,
+`exclude`, `overrides`), `[emit]` (`out`, `targets`, `options`, `keep`) and `[guardrails]`
+(`scan_extensions`). A table or a key outside this list is dropped with a `WARN` that names it,
+and the build goes on; a known table that is not a table (`setup = "x"`) is also a `WARN` and is
+treated as empty. A wrong type on `extends`, `out`, `options` or `targets` is an error, because
+dropping it would silently build something other than what you asked for.
+
+## Layering a base setup
+
+`[setup] extends` points at a shared base setup (a directory with the same layout as `setup/`).
+The base is composed with your project: you add agents, commands and the like, replace a base
+entry by redeclaring its id, or refine a base agent with `extends:` in an agent's frontmatter.
+Two optional keys of the `[setup]` table go further:
+
+- `exclude` removes entries of the base from the output. An entry that the base does not have,
+  or that your project already redeclares, is a `WARN`.
+- `overrides` lists the base entries your project replaces **on purpose**. This is an opt-in
+  strict mode: its mere presence switches it on, an empty list included. Once on, every
+  replacement of a base entry that is not listed is a `WARN`, and so is every listed entry that
+  is dead (absent from the base or from your project). Without the key, a replacement stays
+  silent.
+
+Both take references of the form `<kind>:<id>`, where `kind` is one of `agent`, `command`,
+`hook`, `hookLib`, `mcp`, `pipeline` or `guardrail` (for a `hookLib`, the id is its file name,
+extension included). A malformed reference is dropped with a `WARN`. Without `extends`, these keys
+have no effect and print a `WARN`.
+
+When a layering key is present, the agents of the base, **excluded ones included**, join the
+pool of agents that an agent of your project can `extends:`. That is how to refine a base agent
+and drop the original at once: exclude `agent:engineer`, then write an agent whose frontmatter
+says `extends: engineer`. If an id is found twice in that pool, the build fails when an agent
+needs it as a parent, and warns otherwise.
+
+```toml
+# fixtures/composition/layered/overlay/setup.toml
+[setup]
+extends = "../../base"
+exclude = [
+  "agent:scout-agent",
+  "command:commit-message",
+  "guardrail:commit-message-convention",
+]
+overrides = ["agent:reviewer-agent"]
+
+[emit]
+out = "../out"
+```
+
+The complete project is in the repository: `magcc check fixtures/composition/layered/overlay`
+verifies it. See `docs/IR-SPEC.md` (sections 11bis.4 and 11bis.10) for the exact rules.
+
+**The layering semantics are experimental in 0.2.x and may change in a later minor release.**
+
+## Upgrading from 0.1.x
+
+A valid 0.1.x setup builds unchanged with 0.2.0: without `exclude` or `overrides`, no emitted
+file changes. What you can see, because `setup.toml` now has a closed vocabulary:
+
+| In your `setup.toml` | 0.1.x | 0.2.0 |
+| --- | --- | --- |
+| A table or key that is not in the vocabulary (a typo, for instance) | ignored silently | `WARN`, dropped, the build succeeds |
+| A known table that is not a table (`setup = "x"`) | ignored silently | `WARN`, treated as empty |
+| `keep` that is not an array | replaced by an empty list silently | `WARN`, key ignored |
+| `extends`, `out` or `options` that is a truthy non-string (`3`, for instance), `targets` that is a truthy non-array | crash (`TypeError`) | explicit error |
+| The same keys set to `false` or `0`, or `targets = ""` | treated as absent, silently | **error**: a build that passed can now fail |
+| `extends = ""` | treated as absent, silently | treated as absent, plus a `WARN` |
+| `exclude` or `overrides` in `[setup]` | ignored | active; without `extends`, a `WARN` and ignored; a non-array value, a `WARN` and ignored |
+| A non-string entry in `targets` | `WARN` (unknown target), dropped | `WARN` (non-string entry), dropped |
+
+If a project that built with 0.1.x now fails, look for a `false`, a `0` or an empty string on one
+of `extends`, `out`, `options` or `targets`, and remove the key or give it its real type.
+
 ## Source layout
 
 ```text
@@ -213,8 +285,8 @@ See `docs/IR-SPEC.md` (sections 8.3 and 11bis.4).
 ## A worked example
 
 [`jbr-orchestrator`](https://github.com/jbr589/jbr-orchestrator) is a real multi-harness setup
-compiled with `magcc` (release `v0.1.0`): 7 agents, 3 commands, guardrails, hooks and a loss matrix,
-generated for the three targets from one neutral source.
+compiled with `magcc`: 7 agents, 3 commands, 5 hooks, guardrails and a loss matrix, generated for
+the three targets from one neutral source.
 
 ## Limits
 

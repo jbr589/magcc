@@ -4,8 +4,9 @@
 // (`resolveInheritance`/`resolveSetupInheritance`). PURE: no I/O, no hard-coded path.
 import type {
   Tier, Effort, Access, Agent, ModelPolicy, Memory, Setup, SetupRaw, FeatureDemand,
+  EntryKind, EntryRef, Layering,
 } from './ir-types';
-import { isValidEffort } from './ir-types';
+import { isValidEffort, isValidEntryKind } from './ir-types';
 import { isReadOnly } from './emit-helpers';
 
 // ─── Resolution (pure) ────────────────────────────────────────────────────────
@@ -337,12 +338,15 @@ function mergeMemory(base?: Memory, overlay?: Memory): Memory | undefined {
  * DOWNSTREAM resolutions, already pure (`resolveSetupInheritance` then
  * `resolveMemoryKnowledge`), take care of that, ONCE ONLY, on the result of
  * `composeSetups` (canonical order §11bis.5, steps 3-4).
+ * WITHOUT `layering` (3rd argument) the behaviour is exactly the historical one: no base agent
+ * enters the `extends` pool, no new check. WITH it, see `composeLayered` (§11bis.10).
  * Deterministic and idempotent: every output collection is re-sorted by
  * `mergeByKey`/`mergeMemory` — the disk read order on both sides never
  * influences the result; recomposing the result onto itself
  * (`composeSetups(composed, composed)`) changes nothing.
  */
-export function composeSetups(base: SetupRaw, overlay: SetupRaw): SetupRaw {
+export function composeSetups(base: SetupRaw, overlay: SetupRaw, layering?: Layering): SetupRaw {
+  if (layering) return composeLayered(base, overlay, layering);
   return {
     agents: mergeByKey(base.agents, overlay.agents, (a) => a.id, 'agent'),
     bases: mergeByKey(base.bases, overlay.bases, (a) => a.id, 'base'),
@@ -353,6 +357,191 @@ export function composeSetups(base: SetupRaw, overlay: SetupRaw): SetupRaw {
     mcp: mergeByKey(base.mcp, overlay.mcp, (s) => s.id, 'MCP server'),
     pipelines: mergeByKey(base.pipelines, overlay.pipelines, (f) => f.id, 'pipeline'),
     memory: mergeMemory(base.memory, overlay.memory),
+  };
+}
+
+// ─── Layering (§11bis.10): exclude, strict mode, widened `extends` pool ────────────────────────
+
+const KIND_COLLECTIONS: EntryKind[] = ['agent', 'command', 'hook', 'hookLib', 'mcp', 'pipeline', 'guardrail'];
+
+/** Ids (`name` for a hook lib) of the entries of ONE kind carried by a setup. */
+function idsOfKind(s: SetupRaw, kind: EntryKind): string[] {
+  switch (kind) {
+    case 'agent': return s.agents.map((a) => a.id);
+    case 'command': return s.commands.map((c) => c.id);
+    case 'hook': return s.hooks.map((h) => h.id);
+    case 'hookLib': return s.hookLibs.map((l) => l.name);
+    case 'mcp': return s.mcp.map((m) => m.id);
+    case 'pipeline': return s.pipelines.map((p) => p.id);
+    case 'guardrail': return (s.memory?.guardrails ?? []).map((g) => g.id);
+  }
+}
+
+const refKey = (r: EntryRef): string => `${r.kind}:${r.id}`;
+
+function escapeRegExp(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/**
+ * Pure validation of RAW references `<kind>:<id>` (the CLI reads the TOML and passes the raw
+ * values). The first `:` separates the kind from the id, which keeps its dots (`hookLib:x.mjs`).
+ * Closed vocabulary (`isValidEntryKind`): a non-string value, a missing `:`, an empty kind or id,
+ * or a kind outside the table → WARN naming `field` and the value, and the reference is DROPPED
+ * (never cast). Duplicates are removed, first occurrence order kept.
+ */
+export function parseEntryRefs(values: unknown[], field: string): EntryRef[] {
+  const out: EntryRef[] = [];
+  const seen = new Set<string>();
+  for (const v of values) {
+    if (typeof v !== 'string') {
+      console.warn(`WARN: ${field}: ${JSON.stringify(v)} is not a string ("<kind>:<id>" expected) — dropped.`);
+      continue;
+    }
+    const i = v.indexOf(':');
+    const kind = i < 0 ? '' : v.slice(0, i);
+    const id = i < 0 ? '' : v.slice(i + 1);
+    if (i < 0 || kind.trim() === '' || id.trim() === '') {
+      console.warn(`WARN: ${field}: ${JSON.stringify(v)} is not a "<kind>:<id>" reference — dropped.`);
+      continue;
+    }
+    if (!isValidEntryKind(kind)) {
+      console.warn(
+        `WARN: ${field}: ${JSON.stringify(v)}: unknown kind "${kind}" — dropped. ` +
+        `Valid kinds: ${KIND_COLLECTIONS.join(', ')}.`,
+      );
+      continue;
+    }
+    if (seen.has(v)) continue;
+    seen.add(v);
+    out.push({ kind, id });
+  }
+  return out;
+}
+
+/**
+ * Composition in LAYERING mode (3rd argument present). Same merge as the historical path
+ * (ADD / REPLACE per key), plus:
+ *  - `exclude`: the listed entries of the BASE are removed before the merge. A dead exclusion
+ *    (absent from the base) or one the overlay also declares (moot: the overlay replaces the
+ *    entry) → WARN. An excluded AGENT stays in the `extends` pool.
+ *  - strict mode (`overrides` present, even empty): a REPLACE that is not declared → WARN; a
+ *    declaration that is dead (id absent from the base or from the overlay) → WARN.
+ *  - the `extends` pool (`bases`) is widened to the agents of the base layer, excluded ones
+ *    included. An id carried by both a base agent and a `bases/` entry is a collision: hard
+ *    error if an agent to resolve `extends` it (ambiguous parent), WARN otherwise; the `bases/`
+ *    entry is the one kept in the pool, as before.
+ *  - a hook lib that is excluded but still imported (`./lib/<name>`) by an emitted hook is a
+ *    hard error: the hook would be emitted broken.
+ * Pure: no I/O.
+ */
+function composeLayered(base: SetupRaw, overlay: SetupRaw, layering: Layering): SetupRaw {
+  const strict = layering.overrides !== undefined;
+  const declared = new Set((layering.overrides ?? []).map(refKey));
+  const excluded = new Set<string>();
+
+  for (const ref of layering.exclude) {
+    const key = refKey(ref);
+    if (!idsOfKind(base, ref.kind).includes(ref.id)) {
+      console.warn(`WARN: composition: exclusion "${key}": the base does not carry this entry (dead exclusion).`);
+      continue;
+    }
+    excluded.add(key);
+    if (idsOfKind(overlay, ref.kind).includes(ref.id)) {
+      console.warn(
+        `WARN: composition: exclusion "${key}": the overlay declares this entry too and replaces it, ` +
+        `so the exclusion has no purpose — declare it in "overrides" instead.`,
+      );
+    }
+  }
+
+  if (strict) {
+    for (const kind of KIND_COLLECTIONS) {
+      const overlayIds = new Set(idsOfKind(overlay, kind));
+      for (const id of idsOfKind(base, kind)) {
+        const key = `${kind}:${id}`;
+        if (!overlayIds.has(id) || excluded.has(key) || declared.has(key)) continue;
+        console.warn(
+          `WARN: composition: undeclared REPLACE "${key}": the overlay replaces the base entry — ` +
+          `declare it in "overrides" (strict mode).`,
+        );
+      }
+    }
+    for (const key of declared) {
+      const kind = key.slice(0, key.indexOf(':')) as EntryKind;
+      const id = key.slice(key.indexOf(':') + 1);
+      const inBase = idsOfKind(base, kind).includes(id);
+      const inOverlay = idsOfKind(overlay, kind).includes(id);
+      if (inBase && inOverlay) continue;
+      console.warn(
+        `WARN: composition: override "${key}" is dead: ` +
+        `${!inBase && !inOverlay ? 'neither the base nor the overlay carries' : !inBase ? 'the base does not carry' : 'the overlay does not declare'} ` +
+        `this entry.`,
+      );
+    }
+  }
+
+  const keep = (kind: EntryKind, id: string): boolean => !excluded.has(`${kind}:${id}`);
+  let baseMemory = base.memory;
+  if (baseMemory && [...excluded].some((k) => k.startsWith('guardrail:'))) {
+    const guardrails = baseMemory.guardrails.filter((g) => keep('guardrail', g.id));
+    baseMemory = guardrails.length === 0 && !baseMemory.knowledge
+      ? undefined
+      : { ...baseMemory, guardrails };
+  }
+  const kept: SetupRaw = {
+    ...base,
+    agents: base.agents.filter((a) => keep('agent', a.id)),
+    commands: base.commands.filter((c) => keep('command', c.id)),
+    hooks: base.hooks.filter((h) => keep('hook', h.id)),
+    hookLibs: base.hookLibs.filter((l) => keep('hookLib', l.name)),
+    mcp: base.mcp.filter((m) => keep('mcp', m.id)),
+    pipelines: base.pipelines.filter((p) => keep('pipeline', p.id)),
+    memory: baseMemory,
+  };
+  const composed = composeSetups(kept, overlay);
+
+  // Widened pool: the agents of the base layer (excluded ones too) join the `extends` pool.
+  const pool = new Map(composed.bases.map((b) => [b.id, b]));
+  const clashing: string[] = [];
+  for (const a of [...base.agents].sort((x, y) => x.id.localeCompare(y.id))) {
+    if (pool.has(a.id)) clashing.push(a.id);
+    else pool.set(a.id, a);
+  }
+  for (const id of clashing) {
+    const child = composed.agents.find((a) => a.extends === id);
+    if (child) {
+      throw new Error(
+        `agent "${child.id}": "extends: ${id}" is ambiguous — "${id}" is both an agent of the base ` +
+        `(agents/) and a "bases/" entry; rename one of the two.`,
+      );
+    }
+    console.warn(
+      `WARN: composition: id "${id}" is carried both by an agent of the base and by a "bases/" entry ` +
+      `(latent ambiguity in the "extends" pool: the "bases/" entry is used) — no agent extends it.`,
+    );
+  }
+
+  // An excluded lib must not be imported any more by an emitted hook.
+  const libNames = new Set(composed.hookLibs.map((l) => l.name));
+  for (const key of excluded) {
+    if (!key.startsWith('hookLib:')) continue;
+    const name = key.slice('hookLib:'.length);
+    if (libNames.has(name)) continue;
+    const importer = new RegExp(`(['"\\x60])\\./lib/${escapeRegExp(name)}\\1`);
+    for (const h of composed.hooks) {
+      if (importer.test(h.impl)) {
+        throw new Error(
+          `hook "${h.id}" still imports the excluded hook lib "${name}" ("./lib/${name}") — ` +
+          `exclude the hook too, or keep the lib: the hook would be emitted broken.`,
+        );
+      }
+    }
+  }
+
+  return {
+    ...composed,
+    bases: [...pool.values()].sort((a, b) => a.id.localeCompare(b.id)),
   };
 }
 
