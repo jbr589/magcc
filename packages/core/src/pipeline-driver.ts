@@ -16,7 +16,7 @@
 // command, which remains the CLI's role (packages/cli), see PIPELINE-IR §11.
 
 import type { EmittedFile } from './ir-types';
-import { bashDq, bashCommentFlatten, generatedHeaderFor } from './emit-helpers';
+import { bashDq, bashCommentFlatten, generatedHeaderFor, provenanceSource } from './emit-helpers';
 import type { Pipeline, PipelineNode, PipelineEdge, PipelineNodeType } from './pipeline';
 
 // ─── Pipeline: compilation to driver (§8, pure + deterministic) ───────────────────
@@ -109,7 +109,7 @@ function renderPipelineJson(pipeline: Pipeline): string {
  * (loop) is wrapped in a `while` bounded by `MAX_ITERS`. DISPATCHES and
  * EXECUTES nothing (PIPELINE-IR §11): the real dispatch is harness-specific.
  */
-function renderPipelineDriverSh(pipeline: Pipeline): string {
+function renderPipelineDriverSh(pipeline: Pipeline, provenance?: Record<string, string>): string {
   const { order, backEdges } = pipelineTopo(pipeline);
   const byId = new Map(pipeline.nodes.map((n) => [n.id, n]));
   const out = new Map<string, PipelineEdge[]>();
@@ -121,7 +121,8 @@ function renderPipelineDriverSh(pipeline: Pipeline): string {
 
   const L: string[] = [];
   L.push('#!/usr/bin/env bash');
-  L.push(generatedHeaderFor(`setup/pipeline/${bashCommentFlatten(pipeline.id)}.toml`, 'hash'));
+  L.push(generatedHeaderFor(
+    provenanceSource(provenance, `pipeline:${pipeline.id}`, `pipeline/${bashCommentFlatten(pipeline.id)}.toml`), 'hash'));
   L.push('#');
   L.push(`# Pipeline driver: ${bashCommentFlatten(pipeline.id)}`);
   if (pipeline.description) L.push(`# ${bashCommentFlatten(pipeline.description)}`);
@@ -237,10 +238,13 @@ function renderPipelineDriverSh(pipeline: Pipeline): string {
  * Compiles a pipeline into its emitted files (§8): `pipelines/<id>.sh` (readable bash
  * driver) + `pipelines/<id>.json` (canonical normalised pipeline). Pure, deterministic,
  * idempotent. Executes nothing (dispatch = placeholder, PIPELINE-IR §11).
+ * `provenance` (optional, IR-SPEC §11bis.11): a pipeline INHERITED from a labelled base
+ * (key `pipeline:<id>`) names `<label>:pipeline/<id>.toml` in its driver header; without it,
+ * the header is the historical `setup/pipeline/<id>.toml`.
  */
-export function emitPipelineDriver(pipeline: Pipeline): EmittedFile[] {
+export function emitPipelineDriver(pipeline: Pipeline, provenance?: Record<string, string>): EmittedFile[] {
   return [
-    { path: `pipelines/${pipeline.id}.sh`, contents: renderPipelineDriverSh(pipeline) },
+    { path: `pipelines/${pipeline.id}.sh`, contents: renderPipelineDriverSh(pipeline, provenance) },
     { path: `pipelines/${pipeline.id}.json`, contents: renderPipelineJson(pipeline) },
   ];
 }

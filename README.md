@@ -82,7 +82,7 @@ directory next to the outputs; an optional `setup.toml` composes a shared base w
 overlay, picks the output directory and restricts the targets.
 
 `setup.toml` has a **closed vocabulary**. Three tables are admitted: `[setup]` (`extends`,
-`exclude`, `overrides`), `[emit]` (`out`, `targets`, `options`, `keep`) and `[guardrails]`
+`exclude`, `overrides`, `base_label`), `[emit]` (`out`, `targets`, `options`, `keep`) and `[guardrails]`
 (`scan_extensions`). A table or a key outside this list is dropped with a `WARN` that names it,
 and the build goes on; a known table that is not a table (`setup = "x"`) is also a `WARN` and is
 treated as empty. A wrong type on `extends`, `out`, `options` or `targets` is an error, because
@@ -124,6 +124,7 @@ exclude = [
   "guardrail:commit-message-convention",
 ]
 overrides = ["agent:reviewer-agent"]
+base_label = "shared-base"
 
 [emit]
 out = "../out"
@@ -132,7 +133,41 @@ out = "../out"
 The complete project is in the repository: `magcc check fixtures/composition/layered/overlay`
 verifies it. See `docs/IR-SPEC.md` (sections 11bis.4 and 11bis.10) for the exact rules.
 
-**The layering semantics are experimental in 0.2.x and may change in a later minor release.**
+**Provenance label.** An entry that your project inherits from the base is emitted with a
+"generated" header. By default that header names `setup/<path>`, a path of your own project, which
+is wrong for an inherited entry. `[setup] base_label` gives the base a name, and the header of
+every inherited entry (agent, command, hook, pipeline, guardrail) then names it. For the fixture
+above, `fixtures/composition/layered/out/.claude/agents/engineer-agent.md` carries:
+
+```
+<!-- Generated from shared-base:agents/engineer-agent.md — do not edit by hand. -->
+```
+
+The guardrails all go to one file per target, whose header names its sources, and each inherited
+guardrail's section is preceded by a marker line such as
+`<!-- from shared-base:memory/guardrails/delegation-cap.md -->`. A label is 1 to 64 characters
+from `A-Z`, `a-z`, `0-9`, `_` and `-` (no `.`, `/`, `:` or space: it is never a path); an invalid
+one, or a label without `extends`, is a `WARN` and the headers keep their default form. In layering
+mode, a project that declares no label and inherits at least one entry gets one `WARN` that counts the inherited entries. Without
+the key, the output does not change at all. See `docs/IR-SPEC.md` (section 11bis.11).
+
+**The layering semantics and the provenance label are experimental in 0.3.x and may change in a
+later minor release.**
+
+## Upgrading from 0.2.x
+
+Without `[setup] base_label`, 0.3.0 emits exactly the same files as 0.2.0. What you can see:
+
+| In your project | 0.2.0 | 0.3.0 |
+| --- | --- | --- |
+| No `[setup] base_label` (plain composition, layering, or no composition) | headers name `setup/…` | **identical, byte for byte** |
+| Layering mode (`exclude` or `overrides`) without a label, with at least one inherited entry | nothing | **one `WARN`**, outputs unchanged: declare `[setup] base_label` |
+| A valid `base_label` | `WARN`: unknown key, dropped | headers of inherited entries name the label; marker lines in the guardrails files |
+| An invalid `base_label`, or one without `[setup] extends` | `WARN`: unknown key, dropped | one specific `WARN`, headers keep the default form |
+| An emitter of your own that does not declare `provenance-label` | n/a | `WARN` for the lost feature, only if the project inherits at least one agent, command, hook or guardrail under a declared label (an inherited pipeline alone creates no request) |
+
+If a layered project now prints the new `WARN`, add `base_label = "<name of your base>"` to its
+`[setup]` table and run `magcc build`: only the header lines of the inherited entries change.
 
 ## Upgrading from 0.1.x
 
@@ -240,6 +275,7 @@ drifts: `bun test packages/cli/test/readme-loss-matrix.test.ts` (print the expec
 | `event:session-end` | Hook event `session-end` | yes | **no** | yes |
 | `memory:guardrails` | Always-loaded guardrails | yes | yes | yes |
 | `option:packages` | Emission option `packages` (extension packages) | **no** | **no** | yes |
+| `provenance-label` | Provenance label in the header of inherited entries | yes | yes | yes |
 <!-- loss-matrix:end -->
 
 Finer points that a token cannot carry:

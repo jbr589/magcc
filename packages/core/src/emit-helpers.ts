@@ -36,6 +36,36 @@ export function generatedHeaderFor(source: string, style: 'html' | 'hash' | 'sla
   return `<!-- ${text} -->`;
 }
 
+/**
+ * Source named by the "generated" header of ONE entry (IR-SPEC §11bis.11): `<label>:<contentPath>`
+ * when `key` (`<kind>:<id>`) is in the provenance map — an INHERITED entry of a base declared by
+ * label — otherwise the historical `setup/<contentPath>`. `contentPath` is the path of the entry
+ * INSIDE its setup (`agents/<id>.md`, `hooks/impl/<id>.mjs`, …), never a disk path of the project.
+ */
+export function provenanceSource(
+  provenance: Record<string, string> | undefined, key: string, contentPath: string,
+): string {
+  const label = provenance && Object.hasOwn(provenance, key) ? provenance[key] : undefined;
+  return label !== undefined ? `${label}:${contentPath}` : `setup/${contentPath}`;
+}
+
+/**
+ * Source named by the header of the (possibly MIXED) guardrails file: `setup/memory/guardrails/`
+ * when no guardrail is mapped, `<label>:memory/guardrails/` when all of them are, otherwise
+ * `setup/memory/guardrails/ + <label>:memory/guardrails/` (the project's own, then the base's).
+ */
+export function guardrailsSource(
+  guardrails: Guardrail[], provenance: Record<string, string> | undefined,
+): string {
+  const own = 'setup/memory/guardrails/';
+  const labels = guardrails
+    .map((g) => (provenance && Object.hasOwn(provenance, `guardrail:${g.id}`) ? provenance[`guardrail:${g.id}`] : undefined))
+    .filter((l): l is string => l !== undefined);
+  if (labels.length === 0) return own;
+  const inherited = `${labels[0]}:memory/guardrails/`;
+  return labels.length === guardrails.length ? inherited : `${own} + ${inherited}`;
+}
+
 /** Safe YAML scalar (double-quoted, escaped) via JSON. */
 export function yamlString(s: string): string {
   return JSON.stringify(s);
@@ -80,11 +110,16 @@ export function bashCommentFlatten(s: string): string {
  * `## {title || id}`, a `> severity: … · applies_to: …` annotation if either
  * is present (step 2: `applies_to` remains an ANNOTATION rendered in the
  * body, NOT a native path scope — see IR-SPEC §8.3 "V-next"), then the body.
+ * A guardrail INHERITED from a labelled base (`provenance`, key `guardrail:<id>`) has its section
+ * preceded by the marker line `<!-- from <label>:memory/guardrails/<id>.md -->`, glued to the
+ * `## ` line (no blank line added; order and separators unchanged — IR-SPEC §11bis.11).
  */
-export function renderGuardrailsBody(guardrails: Guardrail[]): string {
+export function renderGuardrailsBody(guardrails: Guardrail[], provenance?: Record<string, string>): string {
   const sorted = [...guardrails].sort((a, b) => a.id.localeCompare(b.id));
   return sorted.map((g) => {
-    const lines = [`## ${g.title || g.id}`, ''];
+    const label = provenance && Object.hasOwn(provenance, `guardrail:${g.id}`) ? provenance[`guardrail:${g.id}`] : undefined;
+    const lines = [...(label !== undefined ? [`<!-- from ${label}:memory/guardrails/${g.id}.md -->`] : []),
+      `## ${g.title || g.id}`, ''];
     const annotation: string[] = [];
     if (g.severity) annotation.push(`severity: ${g.severity}`);
     if (g.applies_to && g.applies_to.length) annotation.push(`applies_to: ${g.applies_to.join(', ')}`);

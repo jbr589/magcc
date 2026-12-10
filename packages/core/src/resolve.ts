@@ -206,6 +206,19 @@ export function setupFeatureDemands(setup: Setup): FeatureDemand[] {
     demands.push({ feature: `event:${h.event}`, source: `hook "${h.id}"`, targets: h.targets });
   for (const s of setup.mcp ?? [])
     demands.push({ feature: 'mcp', source: `MCP server "${s.id}"` });
+  // Provenance label (§11bis.11): one `provenance-label` request per mapped entry that has an
+  // emitter file with a "generated" header (agent, command, hook, guardrail). The pipeline driver
+  // is not an emitter → no request. A hook restricts it to its `targets`, like its `event:` request.
+  const hooksById = new Map((setup.hooks ?? []).map((h) => [h.id, h]));
+  for (const key of Object.keys(setup.provenance ?? {})) {
+    const i = key.indexOf(':');
+    const kind = key.slice(0, i);
+    const id = key.slice(i + 1);
+    if (kind === 'hook')
+      demands.push({ feature: 'provenance-label', source: `hook "${id}"`, targets: hooksById.get(id)?.targets });
+    else if (kind === 'agent' || kind === 'command' || kind === 'guardrail')
+      demands.push({ feature: 'provenance-label', source: `${kind} "${id}"` });
+  }
   // T1 guardrails (§8.3): dedicated "always-loaded" token, declared in the
   // capabilities() of the two V1 targets → 0 WARN. T4 knowledge generates NO
   // request here: once folded into `setup.mcp` (resolveMemoryKnowledge), it
@@ -333,6 +346,13 @@ function mergeMemory(base?: Memory, overlay?: Memory): Memory | undefined {
  * the MERGED `extends` pool on which the downstream resolution
  * (`resolveSetupInheritance`) resolves the cross-setup refinement (an overlay
  * agent may `extends: <base-of-the-base>`, breakage (a) of §11bis.5 removed).
+ * `label` (4th argument, ALREADY validated by `parseBaseLabel`) is the DECLARED LABEL of the base
+ * (§11bis.11): when given, the result carries `provenance` — the map of the INHERITED entries
+ * (base entries, after `exclude`, whose id the overlay does not carry for the same kind; never an
+ * ADD/REPLACE of the overlay, a hook lib or an MCP server), which their "generated" header names
+ * instead of a `setup/…` path. Without a label, or with nothing inherited, the field is ABSENT.
+ * The map is only produced by a call WITH a label: it is NOT preserved by a recomposition without
+ * one (`composeSetups(composed, composed)` returns no map).
  * `composeSetups` does NOT RESOLVE `extends` (the composed agents still carry
  * it as is) and does NOT FOLD `memory.knowledge` into `mcp` — the two
  * DOWNSTREAM resolutions, already pure (`resolveSetupInheritance` then
@@ -345,8 +365,9 @@ function mergeMemory(base?: Memory, overlay?: Memory): Memory | undefined {
  * influences the result; recomposing the result onto itself
  * (`composeSetups(composed, composed)`) changes nothing.
  */
-export function composeSetups(base: SetupRaw, overlay: SetupRaw, layering?: Layering): SetupRaw {
-  if (layering) return composeLayered(base, overlay, layering);
+export function composeSetups(base: SetupRaw, overlay: SetupRaw, layering?: Layering, label?: string): SetupRaw {
+  if (layering) return composeLayered(base, overlay, layering, label);
+  const provenance = label !== undefined ? provenanceMap(inheritedKeys(base, overlay), label) : undefined;
   return {
     agents: mergeByKey(base.agents, overlay.agents, (a) => a.id, 'agent'),
     bases: mergeByKey(base.bases, overlay.bases, (a) => a.id, 'base'),
@@ -357,10 +378,33 @@ export function composeSetups(base: SetupRaw, overlay: SetupRaw, layering?: Laye
     mcp: mergeByKey(base.mcp, overlay.mcp, (s) => s.id, 'MCP server'),
     pipelines: mergeByKey(base.pipelines, overlay.pipelines, (f) => f.id, 'pipeline'),
     memory: mergeMemory(base.memory, overlay.memory),
+    ...(provenance ? { provenance } : {}),
   };
 }
 
 // ─── Layering (§11bis.10): exclude, strict mode, widened `extends` pool ────────────────────────
+
+/** Kinds whose "generated" header can name a label: the entries that have an emitted file with a header. */
+const PROVENANCE_KINDS: EntryKind[] = ['agent', 'command', 'hook', 'pipeline', 'guardrail'];
+
+/**
+ * Keys `<kind>:<id>` (sorted) of the INHERITED entries of `base` (already minus its exclusions): those
+ * whose id the overlay does not carry for the SAME kind. A different kind with the same id does not hide it.
+ */
+function inheritedKeys(base: SetupRaw, overlay: SetupRaw): string[] {
+  const keys: string[] = [];
+  for (const kind of PROVENANCE_KINDS) {
+    const own = new Set(idsOfKind(overlay, kind));
+    for (const id of idsOfKind(base, kind)) if (!own.has(id)) keys.push(`${kind}:${id}`);
+  }
+  return keys.sort((a, b) => a.localeCompare(b));
+}
+
+/** The provenance map: every inherited key → `label`; `undefined` (never `{}`) when nothing is inherited. */
+function provenanceMap(keys: string[], label: string): Record<string, string> | undefined {
+  if (keys.length === 0) return undefined;
+  return Object.fromEntries(keys.map((k) => [k, label]));
+}
 
 const KIND_COLLECTIONS: EntryKind[] = ['agent', 'command', 'hook', 'hookLib', 'mcp', 'pipeline', 'guardrail'];
 
@@ -419,6 +463,25 @@ export function parseEntryRefs(values: unknown[], field: string): EntryRef[] {
   return out;
 }
 
+const BASE_LABEL_RE = /^[A-Za-z0-9](?:[A-Za-z0-9_-]*[A-Za-z0-9])?$/;
+
+/**
+ * Pure validation of the RAW value of `[setup] base_label` (§11bis.11): a string of 1 to 64
+ * characters matching `^[A-Za-z0-9](?:[A-Za-z0-9_-]*[A-Za-z0-9])?$` without `--` — never a path,
+ * never a `host.tld` (no `.`, `/`, `:` nor space). Valid → the value; otherwise `undefined` and
+ * exactly ONE WARN naming `field` (the header then keeps the default form) — never a cast.
+ */
+export function parseBaseLabel(value: unknown, field: string): string | undefined {
+  if (typeof value === 'string' && value.length <= 64 && BASE_LABEL_RE.test(value) && !value.includes('--'))
+    return value;
+  console.warn(
+    `WARN: ${field}: ${JSON.stringify(value)} is not a valid base label ` +
+    `(1 to 64 characters from A-Z, a-z, 0-9, "_" and "-", starting and ending with a letter or a digit, no "--") ` +
+    `— dropped; headers keep the default form.`,
+  );
+  return undefined;
+}
+
 /**
  * Composition in LAYERING mode (3rd argument present). Same merge as the historical path
  * (ADD / REPLACE per key), plus:
@@ -435,7 +498,7 @@ export function parseEntryRefs(values: unknown[], field: string): EntryRef[] {
  *    hard error: the hook would be emitted broken.
  * Pure: no I/O.
  */
-function composeLayered(base: SetupRaw, overlay: SetupRaw, layering: Layering): SetupRaw {
+function composeLayered(base: SetupRaw, overlay: SetupRaw, layering: Layering, label?: string): SetupRaw {
   const strict = layering.overrides !== undefined;
   const declared = new Set((layering.overrides ?? []).map(refKey));
   const excluded = new Set<string>();
@@ -539,9 +602,22 @@ function composeLayered(base: SetupRaw, overlay: SetupRaw, layering: Layering): 
     }
   }
 
+  // Provenance (§11bis.11): the map is computed on `kept` (the base minus its exclusions) and RELAYED
+  // here — the inner `composeSetups(kept, overlay)` above has no label. Layering without a label and
+  // with inherited entries → one WARN (their header keeps the default `setup/` source).
+  const inherited = inheritedKeys(kept, overlay);
+  const provenance = label !== undefined ? provenanceMap(inherited, label) : undefined;
+  if (label === undefined && inherited.length > 0) {
+    console.warn(
+      `WARN: composition: no base label — inherited entries: ${inherited.length} (first: "${inherited[0]}"); ` +
+      `their "generated" header keeps the default "setup/" source, which names no file of this project — ` +
+      `declare [setup] base_label.`,
+    );
+  }
   return {
     ...composed,
     bases: [...pool.values()].sort((a, b) => a.id.localeCompare(b.id)),
+    ...(provenance ? { provenance } : {}),
   };
 }
 

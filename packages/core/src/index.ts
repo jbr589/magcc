@@ -33,7 +33,7 @@ export type { TranslatedCommandBody, TranslateCommandBodyOptions } from './comma
 export { translateCommandBody } from './command-body';
 
 export {
-  generatedHeader, generatedHeaderFor, yamlString,
+  generatedHeader, generatedHeaderFor, provenanceSource, guardrailsSource, yamlString,
   CLAUDE_TOOLS, OPENCODE_TOOLS, claudeToolsForCapabilities,
   HOOK_EVENT_ORDER, CLAUDE_EVENTS, OPENCODE_EVENTS, claudeMatcher, opencodeMatchTools,
   renderGuardrailsBody, isReadOnly, readOnlyIntentGap, effectiveCapabilities, opencodePermission,
@@ -46,7 +46,7 @@ export {
 
 export {
   resolveModel, resolveEffort, resolveMemoryKnowledge, setupFeatureDemands, composeSetups,
-  resolveInheritance, resolveSetupInheritance, parseEntryRefs,
+  resolveInheritance, resolveSetupInheritance, parseEntryRefs, parseBaseLabel,
 } from './resolve';
 
 export {

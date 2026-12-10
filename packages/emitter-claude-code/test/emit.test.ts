@@ -505,11 +505,11 @@ Body.`, 'apex-effort-agent');
     expect(claudeEmitter.capabilities().has('effort')).toBe(true);
   });
 
-  test('capabilities() UNCHANGED by the addition of the "apex" tier (no new token: "apex" is a value of the existing "tier" vocabulary, not a feature)', () => {
+  test('capabilities() NOT changed by the addition of the "apex" tier (no token for it: "apex" is a value of the existing "tier" vocabulary, not a feature; "provenance-label" is the token of IR-SPEC §11bis.11)', () => {
     expect([...claudeEmitter.capabilities()].sort()).toEqual([
       'access:readonly', 'agent', 'capabilities', 'command', 'effort',
       'event:post-tool', 'event:pre-tool', 'event:prompt-submit', 'event:session-end',
-      'event:session-start', 'event:stop', 'hooks', 'mcp', 'memory:guardrails', 'tier',
+      'event:session-start', 'event:stop', 'hooks', 'mcp', 'memory:guardrails', 'provenance-label', 'tier',
     ].sort());
   });
 });

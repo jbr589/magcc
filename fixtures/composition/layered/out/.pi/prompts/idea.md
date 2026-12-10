@@ -2,7 +2,7 @@
 description: "Captures a raw idea in an ideas list, without analysis — so that nothing is lost during a session."
 argument-hint: "[idee]"
 ---
-<!-- Generated from setup/commands/idea.md — do not edit by hand. -->
+<!-- Generated from shared-base:commands/idea.md — do not edit by hand. -->
 
 Idea to capture: $ARGUMENTS
 

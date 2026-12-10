@@ -10,7 +10,7 @@
 import {
   type Emitter, type Setup, type EmittedFile, type Tier, type Command, type Hook,
   type HookLib, type McpServer, type Agent, type Memory, type ModelPolicy,
-  effectiveCapabilities, isReadOnly, claudeToolsForCapabilities, generatedHeader, generatedHeaderFor, yamlString,
+  effectiveCapabilities, isReadOnly, claudeToolsForCapabilities, generatedHeaderFor, provenanceSource, guardrailsSource, yamlString,
   CLAUDE_EVENTS, HOOK_EVENT_ORDER, claudeMatcher, renderGuardrailsBody,
   translateCommandBody, resolveEffort,
 } from '@jbr589/core';
@@ -41,7 +41,7 @@ function alias(tier: Tier): string | null {
  * policy must therefore be passed in here (unlike the model, which stays a
  * short alias independent of `model-policy.toml`, see `alias()`).
  */
-function claudeCommand(c: Command, policy: ModelPolicy): EmittedFile {
+function claudeCommand(c: Command, policy: ModelPolicy, provenance?: Record<string, string>): EmittedFile {
   const { body, legend, warnings } = translateCommandBody(c);
   for (const w of warnings) console.warn('WARN: ' + w);
   const model = c.tier ? alias(c.tier) : null;
@@ -57,13 +57,13 @@ function claudeCommand(c: Command, policy: ModelPolicy): EmittedFile {
 
   return {
     path: `.claude/commands/${c.id}.md`,
-    contents: `${fm.join('\n')}\n${generatedHeader(c.id, 'commands')}\n\n${legend}${body}\n`,
+    contents: `${fm.join('\n')}\n${generatedHeaderFor(provenanceSource(provenance, `command:${c.id}`, `commands/${c.id}.md`), 'html')}\n\n${legend}${body}\n`,
   };
 }
 
 /** Prefixes the Node body (`.mjs`, no shebang) with the "generated" header (slash comment). */
-function nodeBodyWithHeader(impl: string, id: string): string {
-  const header = generatedHeaderFor(`setup/hooks/impl/${id}.mjs`, 'slash');
+function nodeBodyWithHeader(impl: string, id: string, provenance?: Record<string, string>): string {
+  const header = generatedHeaderFor(provenanceSource(provenance, `hook:${id}`, `hooks/impl/${id}.mjs`), 'slash');
   return `${header}\n${impl}`;
 }
 
@@ -142,12 +142,12 @@ function claudeMcpServers(mcp: McpServer[]): Record<string, unknown> {
  * knowledge server (tier 4, folded into `setup.mcp` by `resolveMemoryKnowledge`)
  * already comes out through `claudeMcpServers`/`.mcp.json` — NO duplication here.
  */
-function claudeMemory(memory?: Memory): EmittedFile[] {
+function claudeMemory(memory?: Memory, provenance?: Record<string, string>): EmittedFile[] {
   if (!memory?.guardrails?.length) return [];
-  const header = generatedHeaderFor('setup/memory/guardrails/', 'html');
+  const header = generatedHeaderFor(guardrailsSource(memory.guardrails, provenance), 'html');
   return [{
     path: 'CLAUDE.md',
-    contents: `${header}\n\n${renderGuardrailsBody(memory.guardrails)}\n`,
+    contents: `${header}\n\n${renderGuardrailsBody(memory.guardrails, provenance)}\n`,
   }];
 }
 
@@ -159,12 +159,12 @@ function claudeMemory(memory?: Memory): EmittedFile[] {
  * an `mcp` array in settings.json); emitted as soon as there is at least one MCP server.
  * The two files are independent: either can exist without the other.
  */
-function claudeSettings(hooks: Hook[], hookLibs: HookLib[], mcp: McpServer[]): EmittedFile[] {
+function claudeSettings(hooks: Hook[], hookLibs: HookLib[], mcp: McpServer[], provenance?: Record<string, string>): EmittedFile[] {
   const sortedHooks = [...hooks].filter(targetsClaude).sort((a, b) => a.id.localeCompare(b.id));
   const sortedMcp = [...mcp].sort((a, b) => a.id.localeCompare(b.id));
   const files: EmittedFile[] = sortedHooks.map((h) => ({
     path: `.claude/hooks/${h.id}.mjs`,
-    contents: nodeBodyWithHeader(h.impl, h.id),
+    contents: nodeBodyWithHeader(h.impl, h.id, provenance),
   }));
   // Shared Node libraries (imported by the hooks) — emitted verbatim
   // under .claude/hooks/lib/ (no header: the import expects the body as is).
@@ -225,11 +225,14 @@ export const claudeEmitter: Emitter = {
   // `CLAUDE.md` → 0 WARNs on this target.
   // `effort` (§5.1): native `effort` frontmatter field (agent AND command),
   // overrides the session effort → 0 WARNs on this target.
+  // `provenance-label` (IR-SPEC §11bis.11): the "generated" header of an INHERITED entry names the
+  // declared label of its base (agents, commands, hook bodies, CLAUDE.md + per-guardrail marker)
+  // → 0 WARNs on this target.
   capabilities: () => new Set([
     'agent', 'command', 'tier', 'capabilities', 'access:readonly',
     'hooks', 'event:session-start', 'event:prompt-submit', 'event:pre-tool',
     'event:post-tool', 'event:stop', 'event:session-end', 'mcp', 'memory:guardrails',
-    'effort',
+    'effort', 'provenance-label',
   ]),
 
   emit(setup: Setup): EmittedFile[] {
@@ -253,12 +256,12 @@ export const claudeEmitter: Emitter = {
       fm.push('---');
       return {
         path: `.claude/agents/${a.id}.md`,
-        contents: `${fm.join('\n')}\n${generatedHeader(a.id)}\n\n${a.body}\n`,
+        contents: `${fm.join('\n')}\n${generatedHeaderFor(provenanceSource(setup.provenance, `agent:${a.id}`, `agents/${a.id}.md`), 'html')}\n\n${a.body}\n`,
       };
     });
-    const commands = (setup.commands ?? []).map((c) => claudeCommand(c, setup.policy));
-    const settings = claudeSettings(setup.hooks ?? [], setup.hookLibs ?? [], setup.mcp ?? []);
-    const memory = claudeMemory(setup.memory);
+    const commands = (setup.commands ?? []).map((c) => claudeCommand(c, setup.policy, setup.provenance));
+    const settings = claudeSettings(setup.hooks ?? [], setup.hookLibs ?? [], setup.mcp ?? [], setup.provenance);
+    const memory = claudeMemory(setup.memory, setup.provenance);
     return [...agents, ...commands, ...settings, ...memory];
   },
 };

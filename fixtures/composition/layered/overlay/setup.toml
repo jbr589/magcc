@@ -18,6 +18,10 @@ exclude = [
   "guardrail:commit-message-convention",
 ]
 overrides = ["agent:reviewer-agent"]
+# Declared label of the base: the "generated" header of every INHERITED entry names it
+# (`Generated from shared-base:agents/<id>.md …`) instead of a `setup/` path that does not exist in
+# this project. Without this key, layering warns and the headers keep the default form.
+base_label = "shared-base"
 
 [emit]
 out = "../out"

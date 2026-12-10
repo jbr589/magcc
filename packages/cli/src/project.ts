@@ -26,7 +26,7 @@ import {
   setupFeatureDemands, isRecognizedPipelineCondition,
   projectDependencyGraph, dependencyTargetGaps,
   orphanCandidates, gitattributesContents, GITATTRIBUTES_PATH,
-  guardrailSymbolCandidates, readOnlyIntentGap, parseEntryRefs,
+  guardrailSymbolCandidates, readOnlyIntentGap, parseEntryRefs, parseBaseLabel,
   type Setup, type SetupRaw, type Agent, type Command, type Hook, type HookLib, type McpServer,
   type Pipeline, type Memory, type ModelPolicy, type Emitter, type EmitterOptions, type EmittedFile,
   type DepRef, type Guardrail, type EntryRef, type Layering,
@@ -268,6 +268,10 @@ export interface SetupManifest {
   exclude?: EntryRef[];
   /** `[setup] overrides` (IR-SPEC §11bis.10): declared REPLACEs. Its PRESENCE (even `[]`) = strict mode. */
   overrides?: EntryRef[];
+  /** `[setup] base_label` (IR-SPEC §11bis.11): the DECLARED LABEL of the composed base, already
+   * validated by the core (`parseBaseLabel`). `undefined` = key absent, unusable (WARNed) or
+   * without effect (no `extends`, WARNed). */
+  baseLabel?: string;
 }
 
 /**
@@ -275,7 +279,7 @@ export interface SetupManifest {
  * WARNed and dropped, never honoured nor cast in silence.
  */
 const MANIFEST_VOCABULARY: Readonly<Record<string, readonly string[]>> = {
-  setup: ['extends', 'exclude', 'overrides'],
+  setup: ['extends', 'exclude', 'overrides', 'base_label'],
   emit: ['out', 'targets', 'options', 'keep'],
   guardrails: ['scan_extensions'],
 };
@@ -402,6 +406,16 @@ export function loadSetupManifest(dir: string): SetupManifest | undefined {
   const optionsPath = optionsValue ? resolve(dir, optionsValue) : undefined;
   const exclude = manifestRefs(setupTable, 'exclude', manifestPath, extendsDir !== undefined);
   const overrides = manifestRefs(setupTable, 'overrides', manifestPath, extendsDir !== undefined);
+  // `base_label` (§11bis.11): NOT a structural key (never `manifestString`, no hard error) —
+  // validated by the core; without `extends` there is nothing to label.
+  let baseLabel: string | undefined;
+  if (setupTable.base_label !== undefined) {
+    if (extendsDir === undefined) {
+      console.warn(`WARN: ${manifestPath}: [setup] base_label has no effect without [setup] extends (nothing is composed) — ignored.`);
+    } else {
+      baseLabel = parseBaseLabel(setupTable.base_label, `${manifestPath}: [setup] base_label`);
+    }
+  }
 
   // `keep`: paths RELATIVE to outBase, dropped one by one if invalid (WARN + drop, never a
   // silent cast). An absolute or upward (`..`) path is refused: `keep` declares an exception
@@ -448,7 +462,7 @@ export function loadSetupManifest(dir: string): SetupManifest | undefined {
     }
     emitters = picked;
   }
-  return { extendsDir, optionsPath, out, emitters, keep, guardrailExtensions, exclude, overrides };
+  return { extendsDir, optionsPath, out, emitters, keep, guardrailExtensions, exclude, overrides, baseLabel };
 }
 
 /**
@@ -556,7 +570,7 @@ export function resolveProjectSetup(dir: string): {
     const layering: Layering | undefined = manifest.exclude || manifest.overrides
       ? { exclude: manifest.exclude ?? [], ...(manifest.overrides ? { overrides: manifest.overrides } : {}) }
       : undefined;
-    raw = layering ? composeSetups(rawBase, rawOverlay, layering) : composeSetups(rawBase, rawOverlay);
+    raw = composeSetups(rawBase, rawOverlay, layering, manifest.baseLabel);
     console.log(`composition: base "${manifest.extendsDir}" ⊕ overlay "${overlayDir}".`);
   } else {
     raw = loadSetupRaw(overlayDir);
@@ -820,7 +834,7 @@ function emitPipelines(setup: Setup): EmittedFile[] {
           `Grammar §4: var | var=='val' | var!='val'.`,
         );
     }
-    return emitPipelineDriver(pipeline);
+    return emitPipelineDriver(pipeline, setup.provenance);
   });
 }
 

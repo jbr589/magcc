@@ -49,7 +49,7 @@
 
 import {
   type EmittedFile, type Hook, type HookEvent, type Setup,
-  generatedHeaderFor, HOOK_EVENT_ORDER,
+  generatedHeaderFor, provenanceSource, HOOK_EVENT_ORDER,
 } from '@jbr589/core';
 
 /** Hook emitted by this target (same pattern as `targetsClaude`/`targetsOpencode`). */
@@ -103,8 +103,8 @@ const PI_EVENTS: Record<HookEvent, string> = {
  * `discoverAndLoadExtensions`) — `magcc-hooks` collides with no reserved name
  * observed (`APPEND_SYSTEM.md`, `SYSTEM.md`, `agent`, `extensions`, `git`, `npm`, `prompts`,
  * `settings.json`, `skills`, `themes`, `hooks`, `tools`). */
-function nodeBodyWithHeader(impl: string, id: string): string {
-  const header = generatedHeaderFor(`setup/hooks/impl/${id}.mjs`, 'slash');
+function nodeBodyWithHeader(impl: string, id: string, provenance?: Record<string, string>): string {
+  const header = generatedHeaderFor(provenanceSource(provenance, `hook:${id}`, `hooks/impl/${id}.mjs`), 'slash');
   return `${header}\n${impl}`;
 }
 
@@ -247,9 +247,9 @@ function genericHandler(h: Hook, piEvent: string): string {
  * discovers at run time" pattern of `./agents.ts`, which answers a different need: pi
  * subagents are markdown files scanned at run time, whereas a hook carries a distinct
  * .mjs logic per id). "Generated" header pointing to the declaration
- * (`setup/hooks/<id>.toml`), same pattern as `opencodePlugin`. */
-function piExtension(h: Hook): EmittedFile {
-  const header = generatedHeaderFor(`setup/hooks/${h.id}.toml`, 'slash');
+ * (`setup/hooks/<id>.toml`, or `<label>:hooks/<id>.toml` for an inherited hook), same pattern as `opencodePlugin`. */
+function piExtension(h: Hook, provenance?: Record<string, string>): EmittedFile {
+  const header = generatedHeaderFor(provenanceSource(provenance, `hook:${h.id}`, `hooks/${h.id}.toml`), 'slash');
   const piEvent = PI_EVENTS[h.event];
   let body: string;
   switch (h.event) {
@@ -299,11 +299,11 @@ export function emitPiHooks(setup: Setup): EmittedFile[] {
 
   const files: EmittedFile[] = hooks.map((h) => ({
     path: `.pi/magcc-hooks/${h.id}.mjs`,
-    contents: nodeBodyWithHeader(h.impl, h.id),
+    contents: nodeBodyWithHeader(h.impl, h.id, setup.provenance),
   }));
   for (const lib of [...(setup.hookLibs ?? [])].sort((a, b) => a.name.localeCompare(b.name)))
     files.push({ path: `.pi/magcc-hooks/lib/${lib.name}`, contents: lib.contents });
-  for (const h of hooks) files.push(piExtension(h));
+  for (const h of hooks) files.push(piExtension(h, setup.provenance));
 
   return files;
 }

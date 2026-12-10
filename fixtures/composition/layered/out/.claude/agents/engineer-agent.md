@@ -4,7 +4,7 @@ description: "Generic implementation agent (base) — pure inheritance of the `e
 model: sonnet
 effort: high
 ---
-<!-- Generated from setup/agents/engineer-agent.md — do not edit by hand. -->
+<!-- Generated from shared-base:agents/engineer-agent.md — do not edit by hand. -->
 
 ## Role
 

@@ -3,7 +3,7 @@ description: "Captures a raw idea in an ideas list, without analysis — so that
 model: haiku
 allowed-tools: Read, Write
 ---
-<!-- Generated from setup/commands/idea.md — do not edit by hand. -->
+<!-- Generated from shared-base:commands/idea.md — do not edit by hand. -->
 
 Idea to capture: $ARGUMENTS
 

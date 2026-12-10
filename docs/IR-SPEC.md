@@ -643,7 +643,11 @@ command   = ["python3", "path/to/knowledge_server.py"]   # NEUTRAL — no real p
 T1 rendering (all three targets, **identical neutral** content): "generated file" header as an
 **HTML block comment** (R4); then each guardrail **sorted by `id`** (idempotence
 R2): title `## {title || id}`, `severity` / `applies_to` annotation if present, then the
-body. **Distinct** root files (`CLAUDE.md` ≠ `AGENTS.md` ≠ `.pi/APPEND_SYSTEM.md`)
+body. When the project declares the label of its base (§11bis.11), the header names the sources
+(`<label>:memory/guardrails/`, or `setup/memory/guardrails/ + <label>:memory/guardrails/` when the
+file mixes the project's own guardrails with inherited ones), and each **inherited** guardrail's
+section is preceded by the marker line `<!-- from <label>:memory/guardrails/<id>.md -->`, glued to
+its `## ` line. Without a label, none of this appears. **Distinct** root files (`CLAUDE.md` ≠ `AGENTS.md` ≠ `.pi/APPEND_SYSTEM.md`)
 → no path collision (`assertNoPathCollisions` stays green).
 
 > **Fidelity note (pi, measured).** `.pi/APPEND_SYSTEM.md`
@@ -1114,6 +1118,9 @@ discarded at resolution, like `extends` / `capabilitiesExplicit`). It lives only
 | Strict mode: a **dead** `overrides` declaration (id absent from the base, or from the overlay) | **WARN** | a declaration with no REPLACE behind it |
 | Layering mode: **id collision in the widened `extends` pool**, targeted by an `extends` | **hard ERROR** | the parent would be ambiguous; the message names both entries |
 | Layering mode: id collision in the widened pool, **not targeted** | **WARN** | latent ambiguity, no parent depends on it; names both entries |
+| `[setup] base_label` **invalid** (a) | **WARN** (one), key dropped | the value is not a valid label (grammar of 11bis.11); headers keep the default form |
+| `[setup] base_label` **without `[setup] extends`** (b) | **WARN**, key ignored | nothing is composed, so no entry is inherited (11bis.11) |
+| Layering mode, **no label**, at least one entry inherited (c) | **WARN** (one) | counts the inherited entries; their header keeps the default `setup/` source, outputs unchanged (11bis.11) |
 | Neither `exclude` nor `overrides` in `setup.toml` | behaviour unchanged | no layering check is added: a setup written before layering keeps its verdict |
 | `setup.toml` table or key **outside the closed vocabulary** | **WARN + dropped** | 11bis.4 |
 | Wrong type on `[setup] extends` / `[emit] out` / `[emit] options` (not a string) or `[emit] targets` (not an array) | **hard ERROR** | dropping the key would silently change the build (an uncomposed build, or one to every target) |
@@ -1144,6 +1151,9 @@ extends = "../../profiles/base"
 # Each is a reference "<kind>:<id>"; kinds: agent, command, hook, hookLib, mcp, pipeline, guardrail.
 exclude = ["agent:architect", "hookLib:shared.mjs"]
 overrides = ["command:review"]
+# Declared LABEL of the base (11bis.11): names the base in the "generated" header of the
+# entries inherited from it. Optional; a bare identifier, never a path.
+base_label = "shared-base"
 
 [emit]
 # OUTPUT directory. Relative to setup.toml, or absolute (allows emitting outside the repository).
@@ -1181,11 +1191,15 @@ scan_extensions = [".lua", ".sql"]
 - `[setup] exclude` / `[setup] overrides`: lists of **entry references** (`<kind>:<id>`) into the
   base; they switch on the **layering mode** (11bis.10). **Absent** → behaviour unchanged.
   Without `[setup] extends` they have no effect and emit a **WARN**.
+- `[setup] base_label`: the **declared label** of the base (11bis.11), a bare identifier. It
+  names the base in the "generated" header of the entries inherited from it. **Absent** →
+  headers unchanged, bit for bit. Not a structuring key: an invalid value or a use without
+  `extends` is a **WARN**, never an error.
 - `[emit] keep`: list of paths **relative to the output**, written by hand, that the orphan sweep
   must leave alone. An absolute or upward (`..`) path, a non-string or an empty entry → **WARN +
   dropped**.
 - **Closed vocabulary.** The admitted tables are `[setup]`, `[emit]` and `[guardrails]`; the
-  admitted keys are `setup.extends|exclude|overrides`, `emit.out|targets|options|keep` and
+  admitted keys are `setup.extends|exclude|overrides|base_label`, `emit.out|targets|options|keep` and
   `guardrails.scan_extensions`. A table or key outside this list → **WARN + dropped**, never a
   silent cast. The WARN names the offending `[table] key`.
 - **Types.** A wrong type on a **structuring** key — `extends`, `out` or `options` not a string,
@@ -1363,17 +1377,21 @@ tracked sources + projections; (b)/(c) break it; (b) remains the V-next
 destination. The merged base pool even **reinforces** (a): the reusable `bases/` are
 in-repo.
 
-### 11bis.9 Lossy — no new token
+### 11bis.9 Lossy — one token, for the header only
 
 Composition is a **build-time transformation** producing an **ordinary flat**
 `Setup`; the existing emitters emit it **as is**. The manifest
-(`extends` / `exclude` / `overrides` / `out` / `targets` / `options` / `keep`) is **consumed, never
-emitted** → **no** additional feature request. The layering mode (11bis.10) changes which entries
-survive the composition, not what an emitter is asked to render: **no** new
-`capabilities()` token. `setupFeatureDemands` (core) and the emitters' `capabilities()` stay
-**unchanged**: **no lossy token** to add. (A feature that a
-target cannot emit falls under the **existing** lossy mechanism — §9, §11 — not under
-composition.)
+(`extends` / `exclude` / `overrides` / `base_label` / `out` / `targets` / `options` / `keep`) is
+**consumed, never emitted**. The layering mode (11bis.10) changes which entries survive the
+composition, not what an emitter is asked to render: **no** token for it.
+
+**One token, `provenance-label`, for the header only.** The provenance label (11bis.11) is the
+single exception: an emitter that names the label in the "generated" header of an inherited entry
+declares `provenance-label` in its `capabilities()`, and `setupFeatureDemands` (core) requests it
+once per mapped entry. A target that does not declare it gets the usual **WARN** (§9, §11), never a
+silent loss. Without a declared label no entry is mapped and nothing is requested: a setup that does
+not use the key sees **no** change. (A feature that a target cannot emit otherwise falls under the
+**existing** lossy mechanism — §9, §11 — not under composition.)
 
 ### 11bis.10 Layering: exclude, overrides, wider `extends` pool
 
@@ -1437,6 +1455,98 @@ unchanged. No module is added to the core; no harness name or model id appears i
 manifest is consumed, never emitted (11bis.9). Without the new keys the output is identical bit for
 bit, and `fixtures/composition/overlay` does not change. The layering is exercised by the sibling
 fixture `fixtures/composition/layered/`.
+
+### 11bis.11 Provenance label
+
+An entry inherited from the base is emitted with a "generated" header (R4). Without more, that
+header names `setup/<path>`, a path of the project's **own** setup — wrong for an entry that comes
+from the base. The **provenance label** lets the project name its base in that header instead. It is
+**opt-in**, consumed at build time and never emitted (11bis.9), and its semantics are
+**experimental** like the layering (11bis.10).
+
+**The key.** `[setup] base_label = "<label>"` in the `setup.toml` of the project that composes
+(11bis.4). One label per project: the depth of composition is 1. The key is not a structuring one:
+an unusable value never stops the build.
+
+**Grammar.** A valid label is a string of 1 to 64 characters from `A-Z`, `a-z`, `0-9`, `_` and `-`,
+that starts and ends with a letter or a digit and does not contain `--`
+(`^[A-Za-z0-9](?:[A-Za-z0-9_-]*[A-Za-z0-9])?$`). It has no `.`, `/`, `:` or space: **a label is
+never a path** nor a host name. `parseBaseLabel(value, field)` (pure, in the core) returns the value
+when it is valid; otherwise it returns `undefined` and prints **one** `WARN`, and the headers keep
+the default form:
+
+```
+WARN: <field>: <value as JSON> is not a valid base label (1 to 64 characters from A-Z, a-z, 0-9, "_" and "-", starting and ending with a letter or a digit, no "--") — dropped; headers keep the default form.
+```
+
+**The provenance map.** `composeSetups(base, overlay, layering?, label?)` takes the validated label
+as a 4th argument. When a label is passed **and** at least one entry is inherited, the composed setup
+carries `provenance?: Record<string, string>`: the key is `<kind>:<id>` (kinds `agent`, `command`,
+`hook`, `pipeline`, `guardrail`), the value is the label. The map is never `{}`: with no label, or
+with nothing inherited, the field is **absent**. An entry is **inherited** when it comes from the base
+(after `exclude`) and the project does not carry the same id for the same kind. Hence the map never
+holds an entry that the project ADDs or REPLACEs, an excluded entry, or an agent of the project that
+`extends` an agent of the base (its file is the project's own). Two kinds are outside the map:
+
+- `hookLib` — a hook library is emitted **verbatim, with no header** (exception kept from R4: the
+  importing hook expects the body as is), so it has nothing to label;
+- `mcp` — emitted as JSON, which has no comment syntax.
+
+The map is a **separate field**, keyed by entry, because an agent that refines a parent
+(`extends`) is rebuilt by the resolution and would lose a per-entity field; the map goes through
+`resolveSetupInheritance` and `resolveMemoryKnowledge` unchanged. In layering mode, `composeLayered`
+computes it on the entries that survive `exclude` and returns it. It is produced **only** by a call
+with a label: recomposing a composed setup without one (`composeSetups(composed, composed)`) does not
+preserve the map. The idempotence of the composition (recomposing a composed setup changes no
+collection) is about the collections, not about this field.
+
+**Headers.** For an inherited entry, the header names `<label>:<path inside the base>` instead of
+`setup/<path>`, in the usual comment style of the file (`<!-- … -->`, `#` or `//`), on one line:
+
+```
+<!-- Generated from shared-base:agents/engineer-agent.md — do not edit by hand. -->
+// Generated from shared-base:hooks/impl/<id>.mjs — do not edit by hand.
+```
+
+The path inside the base is `agents/<id>.md`, `commands/<id>.md`, `hooks/impl/<id>.mjs` (the Node
+body), `hooks/<id>.toml` (the declaration, named by the opencode and pi hook wrappers) or
+`pipeline/<id>.toml` (the header of the `pipelines/<id>.sh` driver; the `.json` has none). An entry
+that is not inherited keeps `setup/<path>`.
+
+**Guardrails.** All guardrails go in one file per target (§8.3), so the header names the sources of
+the file: `setup/memory/guardrails/` when no guardrail is inherited, `<label>:memory/guardrails/` when
+all are, and `setup/memory/guardrails/ + <label>:memory/guardrails/` when the file mixes both (the
+project's own first). Each **inherited** guardrail also gets a marker line before its section, glued
+to the `## ` line (no blank line is added; the order by `id` and the separators are unchanged):
+
+```
+<!-- from shared-base:memory/guardrails/delegation-cap.md -->
+## Explicit delegation cap
+```
+
+The cost is nil for Claude Code, which strips HTML comments before injection (§8.3), and one line
+per inherited guardrail for the other targets.
+
+**Diagnostics.** Three `WARN` lines, none of which stops the build:
+
+- (a) an invalid label: the `WARN` of the grammar above, naming `<setup.toml>: [setup] base_label`;
+- (b) `base_label` without `[setup] extends` (nothing is composed):
+  `WARN: <setup.toml>: [setup] base_label has no effect without [setup] extends (nothing is composed) — ignored.`
+- (c) **layering mode** (11bis.10) without a valid label, with at least one inherited entry:
+  `WARN: composition: no base label — inherited entries: <n> (first: "<kind>:<id>"); their "generated" header keeps the default "setup/" source, which names no file of this project — declare [setup] base_label.`
+  (`first` is the first key in sorted order). An invalid label in layering mode therefore gives (a)
+  **and** (c). Plain composition without a label prints nothing new.
+
+**Lossy.** The token `provenance-label` (11bis.9) is requested once per mapped entry of kind
+`agent`, `command`, `hook` or `guardrail` (a hook restricts it to its `targets`; the pipeline driver
+is not an emitter, so a mapped pipeline requests nothing). The three emitters declare it and render
+it: no `WARN` for them.
+
+**Non-regression.** Without `[setup] base_label`, every emitted file is identical **byte for byte**
+to the output without this section, in plain composition and in layering mode alike
+(`fixtures/composition/overlay` and `examples/minimal` do not change). With it, only the header
+lines of inherited entries and the marker lines of inherited guardrails change. The fixture
+`fixtures/composition/layered/` declares `base_label = "shared-base"` and shows the result.
 
 ---
 

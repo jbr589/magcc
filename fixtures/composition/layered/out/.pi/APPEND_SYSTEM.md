@@ -1,5 +1,6 @@
-<!-- Generated from setup/memory/guardrails/ — do not edit by hand. -->
+<!-- Generated from shared-base:memory/guardrails/ — do not edit by hand. -->
 
+<!-- from shared-base:memory/guardrails/delegation-cap.md -->
 ## Explicit delegation cap
 
 > severity: important · applies_to: **

@@ -13,7 +13,7 @@
 import {
   type Emitter, type Setup, type EmittedFile, type Command, type Hook, type HookLib,
   type McpServer, type HookEvent, type Memory,
-  resolveModel, opencodePermission, generatedHeader, generatedHeaderFor, yamlString,
+  resolveModel, opencodePermission, generatedHeaderFor, provenanceSource, guardrailsSource, yamlString,
   OPENCODE_EVENTS, opencodeMatchTools, renderGuardrailsBody,
   translateCommandBody,
 } from '@jbr589/core';
@@ -54,6 +54,7 @@ function renderPermissionYaml(perm: Record<string, unknown>): string[] {
  * here (the caller prints; the core function only returns it).
  */
 function opencodeCommand(setup: Setup, c: Command): EmittedFile {
+  const prov = setup.provenance;
   const { body, legend, warnings } = translateCommandBody(c);
   for (const w of warnings) console.warn('WARN: ' + w);
   const model = c.tier ? resolveModel(setup.policy, PROVIDER, c.tier) : 'inherit';
@@ -64,7 +65,7 @@ function opencodeCommand(setup: Setup, c: Command): EmittedFile {
 
   return {
     path: `.opencode/command/${c.id}.md`,
-    contents: `${fm.join('\n')}\n${generatedHeader(c.id, 'commands')}\n\n${legend}${body}\n`,
+    contents: `${fm.join('\n')}\n${generatedHeaderFor(provenanceSource(prov, `command:${c.id}`, `commands/${c.id}.md`), 'html')}\n\n${legend}${body}\n`,
   };
 }
 
@@ -86,8 +87,8 @@ function pluginExportName(id: string): string {
  * output. A hook with `targets: ["opencode"]` works even if the Claude emitter
  * emitted nothing.
  */
-function nodeBodyWithHeader(impl: string, id: string): string {
-  const header = generatedHeaderFor(`setup/hooks/impl/${id}.mjs`, 'slash');
+function nodeBodyWithHeader(impl: string, id: string, provenance?: Record<string, string>): string {
+  const header = generatedHeaderFor(provenanceSource(provenance, `hook:${id}`, `hooks/impl/${id}.mjs`), 'slash');
   return `${header}\n${impl}`;
 }
 
@@ -116,11 +117,11 @@ const OPENCODE_BUS_EVENT_TYPE: Partial<Record<HookEvent, string>> = {
  *     `file_path` filter required.
  * `verdict.block` → `throw new Error` (same exit-2 contract as the former bash bridge).
  */
-function opencodePlugin(h: Hook): EmittedFile {
+function opencodePlugin(h: Hook, provenance?: Record<string, string>): EmittedFile {
   // Non-null: opencodeConfig filters out unsupported events (stop) upstream.
   const event = OPENCODE_EVENTS[h.event]!;
   const exportName = pluginExportName(h.id);
-  const header = generatedHeaderFor(`setup/hooks/${h.id}.toml`, 'slash');
+  const header = generatedHeaderFor(provenanceSource(provenance, `hook:${h.id}`, `hooks/${h.id}.toml`), 'slash');
   const isTool = h.event === 'pre-tool' || h.event === 'post-tool';
   const busType = OPENCODE_BUS_EVENT_TYPE[h.event];
 
@@ -221,12 +222,12 @@ function opencodeMcpBlock(mcp: McpServer[]): Record<string, unknown> {
  * guardrail. The knowledge server (T4, folded into `setup.mcp`) already goes out
  * via `opencodeMcpBlock`/`opencode.json` — NO duplication here.
  */
-function opencodeMemory(memory?: Memory): EmittedFile[] {
+function opencodeMemory(memory?: Memory, provenance?: Record<string, string>): EmittedFile[] {
   if (!memory?.guardrails?.length) return [];
-  const header = generatedHeaderFor('setup/memory/guardrails/', 'html');
+  const header = generatedHeaderFor(guardrailsSource(memory.guardrails, provenance), 'html');
   return [{
     path: 'AGENTS.md',
-    contents: `${header}\n\n${renderGuardrailsBody(memory.guardrails)}\n`,
+    contents: `${header}\n\n${renderGuardrailsBody(memory.guardrails, provenance)}\n`,
   }];
 }
 
@@ -240,7 +241,9 @@ function opencodeMemory(memory?: Memory): EmittedFile[] {
  * deterministic file. Emitted as soon as there is at least one hook (opencode
  * side) OR one MCP server.
  */
-function opencodeConfig(hooks: Hook[], mcp: McpServer[], hookLibs: HookLib[]): EmittedFile[] {
+function opencodeConfig(
+  hooks: Hook[], mcp: McpServer[], hookLibs: HookLib[], provenance?: Record<string, string>,
+): EmittedFile[] {
   // WARN+skip: opencode cannot express every neutral event — an event mapped to
   // `null` (e.g. `stop`, §7.1 "—") is DROPPED here instead of firing on every
   // bus event. The matching WARN is emitted by the CLI's capabilities() diff.
@@ -253,11 +256,11 @@ function opencodeConfig(hooks: Hook[], mcp: McpServer[], hookLibs: HookLib[]): E
   if (sortedHooks.length) {
     files.push(...sortedHooks.map((h) => ({
       path: `.opencode/hooks/${h.id}.mjs`,
-      contents: nodeBodyWithHeader(h.impl, h.id),
+      contents: nodeBodyWithHeader(h.impl, h.id, provenance),
     })));
     for (const lib of [...hookLibs].sort((a, b) => a.name.localeCompare(b.name)))
       files.push({ path: `.opencode/hooks/lib/${lib.name}`, contents: lib.contents });
-    files.push(...sortedHooks.map(opencodePlugin));
+    files.push(...sortedHooks.map((h) => opencodePlugin(h, provenance)));
   }
 
   if (!sortedHooks.length && !sortedMcp.length) return files;
@@ -283,10 +286,13 @@ export const opencodeEmitter: Emitter = {
   //                           keys go out as provider-specific model options) → WARN.
   // `memory:guardrails` (§8.3): T1 always-loaded rendered natively via the root
   // `AGENTS.md` (auto-discovery) → 0 WARN on this target.
+  // `provenance-label` (IR-SPEC §11bis.11): the "generated" header of an INHERITED entry names the
+  // declared label of its base (agents, commands, hook bodies and plugins, AGENTS.md + per-guardrail
+  // marker) → 0 WARN on this target.
   capabilities: () => new Set([
     'agent', 'command', 'tier', 'access:readonly', 'access:path-scope',
     'hooks', 'event:session-start', 'event:prompt-submit', 'event:pre-tool',
-    'event:post-tool', 'mcp', 'memory:guardrails',
+    'event:post-tool', 'mcp', 'memory:guardrails', 'provenance-label',
   ]),
 
   emit(setup: Setup): EmittedFile[] {
@@ -302,12 +308,12 @@ export const opencodeEmitter: Emitter = {
       fm.push('---');
       return {
         path: `.opencode/agent/${a.id}.md`,
-        contents: `${fm.join('\n')}\n${generatedHeader(a.id)}\n\n${a.body}\n`,
+        contents: `${fm.join('\n')}\n${generatedHeaderFor(provenanceSource(setup.provenance, `agent:${a.id}`, `agents/${a.id}.md`), 'html')}\n\n${a.body}\n`,
       };
     });
     const commands = (setup.commands ?? []).map((c) => opencodeCommand(setup, c));
-    const config = opencodeConfig(setup.hooks ?? [], setup.mcp ?? [], setup.hookLibs ?? []);
-    const memory = opencodeMemory(setup.memory);
+    const config = opencodeConfig(setup.hooks ?? [], setup.mcp ?? [], setup.hookLibs ?? [], setup.provenance);
+    const memory = opencodeMemory(setup.memory, setup.provenance);
     return [...agents, ...commands, ...config, ...memory];
   },
 };

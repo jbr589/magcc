@@ -4,6 +4,38 @@ All notable changes to `@jbr589/magcc` are documented here. The project follows
 Semantic Versioning; while the version is `0.x`, a breaking change to the
 IR format or to the CLI bumps the minor version and a fix bumps the patch version.
 
+## [0.3.0] - 2026-12-10
+
+### Added
+
+- Provenance label, **experimental** (its semantics may change in a later minor release): the key
+  `[setup] base_label = "<label>"` declares the name of the base that the project composes. The
+  "generated" header of every entry inherited from the base (agent, command, hook, pipeline) then
+  reads `Generated from <label>:<path in the base> — do not edit by hand.` instead of naming a
+  `setup/` path that does not exist in the project. The label is 1 to 64 characters from `A-Z`,
+  `a-z`, `0-9`, `_` and `-`, never a path; an invalid one is dropped with a `WARN`, and a label
+  without `[setup] extends` is a `WARN` too.
+- Guardrails: the header of the guardrails file names its sources
+  (`<label>:memory/guardrails/`, or `setup/memory/guardrails/ + <label>:memory/guardrails/` when
+  the file mixes the project's own guardrails with inherited ones), and each inherited guardrail's
+  section is preceded by a marker line `<!-- from <label>:memory/guardrails/<id>.md -->`. Hook
+  libraries stay emitted without a header.
+- The loss-matrix token `provenance-label`, declared and rendered by the three targets.
+- `fixtures/composition/layered` declares `base_label = "shared-base"`, and `docs/IR-SPEC.md` has a
+  new section 11bis.11.
+
+### Changed
+
+- **In layering mode (`[setup] exclude` or `overrides`), a project that has at least one inherited
+  entry and declares no base label now gets one new `WARN` (`composition: no base label —
+  inherited entries: <n> …`). Outputs and exit codes are unchanged: to silence it, declare
+  `[setup] base_label`.** Every other setup, with or without composition, builds with outputs
+  identical byte for byte. The minor version moves because this is a new feature in `0.x` with a
+  new `WARN`, not because anything stops working.
+- `[setup] base_label` is now part of the closed vocabulary of `setup.toml`; in 0.2.0 it was
+  dropped with a `WARN` as an unknown key.
+- README: the section "Provenance label" and "Upgrading from 0.2.x".
+
 ## [0.2.0] - 2026-12-09
 
 ### Added

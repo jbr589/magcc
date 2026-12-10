@@ -57,7 +57,9 @@ requested by the setup. Actual vocabulary (see `packages/core`: `setupFeatureDem
 via `resolveEffort`), `capabilities` (tool allowlist), `access:readonly`,
 `access:path-scope`, `agent:mcp-binding` (`Agent.mcp` binding), `hooks`,
 `event:<session-start|prompt-submit|pre-tool|post-tool|stop|session-end>`, `mcp`,
-`memory:guardrails` (T1 always-loaded, IR-SPEC §8.3), and `option:<k>` for each emission
+`memory:guardrails` (T1 always-loaded, IR-SPEC §8.3), `provenance-label` (header of an
+inherited entry, IR-SPEC §11bis.11; one request per inherited agent, command, hook or guardrail,
+see rule R4), and `option:<k>` for each emission
 option `k` that the target renders (IR-SPEC §9; e.g. `option:packages` on the pi side). A backend
 declares **only** what it renders natively: the absence of a token = a loss detected
 at build time. Reflects the matrix of [`IR-SPEC.md`](IR-SPEC.md) §11.
@@ -69,7 +71,7 @@ at build time. Reflects the matrix of [`IR-SPEC.md`](IR-SPEC.md) §11.
 | R1 | **Purity.** `emit()` does no I/O; it returns `EmittedFile[]`. | Lets any tool call the emitter in memory; makes emission testable. |
 | R2 | **Idempotence.** Re-emitting the same IR produces byte-for-byte identical files. | The parity test detects drift with a simple diff. |
 | R3 | **Losses through `capabilities()` only.** Any unsupported feature is *declared*, never silently ignored. The CLI emits a `WARN` for each feature present in the IR but absent from the target's `capabilities()`. **Implemented:** `setupFeatureDemands(setup)` (core, pure) projects the requested features; the CLI (`build`/`check`) diffs them against `emitter.capabilities()` — the **single source** — and emits a `WARN` per gap. In addition, the parser drops/falls back on any value outside the vocabulary (`capabilities`/`tier`/`event`) with a `WARN`: never a malformed `tools:`/`model:`/`event` emitted downstream. | Explicit lossy (principle P2). |
-| R4 | **"Generated" header.** Every emitted file **in text/Markdown format** carries a header of the form "Generated from `setup/…` — do not edit by hand.". **Exception**: JSON outputs (`settings.json`, `.mcp.json`, `opencode.json`) have no comment syntax → the header is omitted there (the harness would reject a foreign key). | Prevents manual editing of a target. |
+| R4 | **"Generated" header.** Every emitted file **in text/Markdown format** carries a header of the form "Generated from `setup/…` — do not edit by hand.". An entry **inherited** from a base whose label the project declares (`[setup] base_label`, IR-SPEC §11bis.11) names `<label>:<path inside the base>` instead of `setup/…`; the emitter that renders it declares the token `provenance-label` in its `capabilities()` (R3). **Exceptions**: (1) JSON outputs (`settings.json`, `.mcp.json`, `opencode.json`) have no comment syntax → the header is omitted there (the harness would reject a foreign key); (2) hook libraries (`hookLibs`) are emitted verbatim, no header: the importing hook expects the body as is. | Prevents manual editing of a target. |
 | R5 | **No hard-coded project logic.** No project name, client name or specific path in an emitter. | Agnosticism. |
 | R6 | **Input neutrality.** The emitter reads the neutral IR, never another harness's format. | No backend↔backend coupling. |
 

@@ -13,7 +13,7 @@
 
 import {
   type Emitter, type EmitterOptions, type Setup, type EmittedFile, type Command, type Memory,
-  generatedHeader, generatedHeaderFor, yamlString, renderGuardrailsBody,
+  generatedHeaderFor, provenanceSource, guardrailsSource, yamlString, renderGuardrailsBody,
   translateCommandBody, resolveEffort,
 } from '@jbr589/core';
 import { emitPiHooks, HOOK_TOKENS } from './hooks';
@@ -103,7 +103,7 @@ function piCommand(setup: Setup, c: Command): EmittedFile {
 
   return {
     path: `.pi/prompts/${c.id}.md`,
-    contents: `${fm.join('\n')}\n${generatedHeader(c.id, 'commands')}\n\n${legend}${body}\n`,
+    contents: `${fm.join('\n')}\n${generatedHeaderFor(provenanceSource(setup.provenance, `command:${c.id}`, `commands/${c.id}.md`), 'html')}\n\n${legend}${body}\n`,
   };
 }
 
@@ -121,12 +121,12 @@ function piCommand(setup: Setup, c: Command): EmittedFile {
  * as an HTML block comment (same style as the two sibling files
  * `CLAUDE.md`/`AGENTS.md`). Absent if there is no guardrail.
  */
-function piMemory(memory?: Memory): EmittedFile[] {
+function piMemory(memory?: Memory, provenance?: Record<string, string>): EmittedFile[] {
   if (!memory?.guardrails?.length) return [];
-  const header = generatedHeaderFor('setup/memory/guardrails/', 'html');
+  const header = generatedHeaderFor(guardrailsSource(memory.guardrails, provenance), 'html');
   return [{
     path: '.pi/APPEND_SYSTEM.md',
-    contents: `${header}\n\n${renderGuardrailsBody(memory.guardrails)}\n`,
+    contents: `${header}\n\n${renderGuardrailsBody(memory.guardrails, provenance)}\n`,
   }];
 }
 
@@ -193,7 +193,7 @@ function piSettings(options: EmitterOptions | undefined): EmittedFile[] {
 export const piEmitter: Emitter = {
   id: () => 'pi',
   // Neutral tokens checked against `setupFeatureDemands`: UNION of the base set rendered directly here
-  // (`command`, `memory:guardrails`, `option:packages`) and of the sets exported by `./hooks` and
+  // (`command`, `memory:guardrails`, `option:packages`, `provenance-label`) and of the sets exported by `./hooks` and
   // `./agents`. Deliberately ABSENT:
   //   · `tier`/`effort`/`capabilities` on a COMMAND: real loss (a prompt template is
   //     pure text expansion), reported by `warnCommandUnsupportedFields`; the generic
@@ -201,14 +201,17 @@ export const piEmitter: Emitter = {
   //   · `agent:mcp-binding`, `mcp`: no MCP on the pi side.
   // `memory:guardrails`: T1 always-loaded rendered natively via `.pi/APPEND_SYSTEM.md`.
   // `option:packages`: emission option rendered as `.pi/settings.json` (see `piSettings`).
+  // `provenance-label` (IR-SPEC §11bis.11): the "generated" header of an INHERITED entry names the
+  // declared label of its base (prompts, agents, hook bodies and extensions, APPEND_SYSTEM.md +
+  // per-guardrail marker); rendered here and in `./hooks` and `./agents`.
   capabilities: () => new Set([
-    'command', 'memory:guardrails', 'option:packages',
+    'command', 'memory:guardrails', 'option:packages', 'provenance-label',
     ...HOOK_TOKENS, ...AGENT_TOKENS,
   ]),
 
   emit(setup: Setup, options?: EmitterOptions): EmittedFile[] {
     const commands = (setup.commands ?? []).map((c) => piCommand(setup, c));
-    const memory = piMemory(setup.memory);
+    const memory = piMemory(setup.memory, setup.provenance);
     const hooks = emitPiHooks(setup);
     const agents = emitPiAgents(setup);
     return [...commands, ...memory, ...hooks, ...agents, ...piSettings(options)];

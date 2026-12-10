@@ -207,6 +207,14 @@ export interface Setup {
   pipelines: Pipeline[];
   /** Compiled tiered memory (§8.3), optional: absent when `setup/memory/` does not exist (never an error). */
   memory?: Memory;
+  /**
+   * Provenance map (IR-SPEC §11bis.11): key `<kind>:<id>` (kinds `agent|command|hook|pipeline|guardrail`),
+   * value = the DECLARED LABEL of the base an INHERITED entry comes from. Present only when a valid
+   * label was passed to `composeSetups` AND at least one entry is inherited — never `{}`. It names
+   * the source in the "generated" header of the inherited entry (never a disk path). Hook libs and
+   * MCP servers are never mapped (no header).
+   */
+  provenance?: Record<string, string>;
 }
 
 /**

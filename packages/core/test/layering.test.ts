@@ -90,11 +90,16 @@ function composeAndResolve(base: SetupRaw, overlay: SetupRaw, l?: Layering) {
   return { composed, resolved };
 }
 
-/** Run `fn` with `console.warn` captured; always restores. */
+/**
+ * Run `fn` with `console.warn` captured; always restores. The "no base label" WARN (layering
+ * without `[setup] base_label`, IR-SPEC §11bis.11) is filtered out: it is judged in
+ * `provenance-label.test.ts`; these judges are about exclusion, strict mode and the pool.
+ */
 function withWarns<T>(fn: () => T): { value: T; calls: string[] } {
   const { calls, restore } = spyOnWarn();
   try {
-    return { value: fn(), calls };
+    const value = fn();
+    return { value, calls: calls.filter((c) => !c.startsWith('WARN: composition: no base label')) };
   } finally {
     restore();
   }

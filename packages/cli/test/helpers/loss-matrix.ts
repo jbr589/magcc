@@ -35,6 +35,7 @@ export const FEATURE_LABELS: Array<[token: string, label: string]> = [
   ['event:session-end', 'Hook event `session-end`'],
   ['memory:guardrails', 'Always-loaded guardrails'],
   ['option:packages', 'Emission option `packages` (extension packages)'],
+  ['provenance-label', 'Provenance label in the header of inherited entries'],
 ];
 
 /** Tokens that `setupFeatureDemands` projects for a setup that exercises every demand. */
@@ -56,6 +57,7 @@ export function demandedTokens(): Set<string> {
       })),
     mcp: [{ id: 'm' } as never],
     memory: { guardrails: [{ id: 'g', body: '' } as never] },
+    provenance: { 'agent:a': 'l' },
   } as unknown as Setup;
   return new Set(setupFeatureDemands(setup).map((d) => d.feature));
 }

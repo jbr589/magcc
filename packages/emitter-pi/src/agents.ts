@@ -22,7 +22,7 @@
 
 import type { Agent, BaseCapability, Capability, EmittedFile, Setup } from '@jbr589/core';
 import {
-  generatedHeader, generatedHeaderFor, yamlString,
+  generatedHeaderFor, provenanceSource, yamlString,
   isReadOnly, effectiveCapabilities, resolveModel, resolveEffort,
 } from '@jbr589/core';
 import { PROVIDER } from './index';
@@ -111,7 +111,7 @@ function piAgentFile(setup: Setup, a: Agent): EmittedFile {
 
   return {
     path: `.pi/agents/${a.id}.md`,
-    contents: `${fm.join('\n')}\n${generatedHeader(a.id)}\n\n${a.body}\n`,
+    contents: `${fm.join('\n')}\n${generatedHeaderFor(provenanceSource(setup.provenance, `agent:${a.id}`, `agents/${a.id}.md`), 'html')}\n\n${a.body}\n`,
   };
 }
 
