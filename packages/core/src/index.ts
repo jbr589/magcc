@@ -9,13 +9,14 @@
 
 export type {
   Tier, Effort, BaseCapability, Capability, Access, Agent, ModelPolicy, CommandArg, Command,
-  HookEvent, Hook, HookLib, McpServer, GuardrailSeverity, Guardrail, Memory,
+  HookEvent, HookSelector, HookOnlySelector, Hook, HookLib, McpServer, GuardrailSeverity, Guardrail, Memory,
   Setup, SetupRaw, EmittedFile, Emitter, EmitterOptions, FeatureDemand,
   EntryKind, EntryRef, Layering,
 } from './ir-types';
 export {
   BASE_CAPABILITIES, isValidCapability, isValidTier, isValidEffort,
-  isValidHookEvent, isValidGuardrailSeverity, isValidEntryKind,
+  isValidHookEvent, isValidGuardrailSeverity, isValidEntryKind, isHookOnlySelector,
+  ENTITY_ID_RE, isValidEntityId, InvalidEntityIdError,
 } from './ir-types';
 
 export type { PipelineNodeType, PipelineNode, PipelineEdge, Pipeline } from './pipeline';
@@ -35,7 +36,7 @@ export { translateCommandBody } from './command-body';
 export {
   generatedHeader, generatedHeaderFor, provenanceSource, guardrailsSource, yamlString,
   CLAUDE_TOOLS, OPENCODE_TOOLS, claudeToolsForCapabilities,
-  HOOK_EVENT_ORDER, CLAUDE_EVENTS, OPENCODE_EVENTS, claudeMatcher, opencodeMatchTools,
+  HOOK_EVENT_ORDER, CLAUDE_EVENTS, OPENCODE_EVENTS, opencodeMatchTools,
   renderGuardrailsBody, isReadOnly, readOnlyIntentGap, effectiveCapabilities, opencodePermission,
 } from './emit-helpers';
 
@@ -45,7 +46,7 @@ export {
 } from './parse';
 
 export {
-  resolveModel, resolveEffort, resolveMemoryKnowledge, setupFeatureDemands, composeSetups,
+  resolveModel, resolveEffort, resolveMemoryKnowledge, setupFeatureDemands, supportsHookMatch, composeSetups,
   resolveInheritance, resolveSetupInheritance, parseEntryRefs, parseBaseLabel,
 } from './resolve';
 

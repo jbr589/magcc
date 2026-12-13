@@ -57,6 +57,9 @@ jobs:
           fi
       - run: bun install --frozen-lockfile
       - run: bun run check
+      # Advisories on the components inlined in magcc.mjs (network; kept out of `check`, which
+      # stays offline and deterministic). A release never ships a bundle with an open advisory.
+      - run: bun run check:deps
       - name: Pack the bundle and write the canonical SHA256SUMS
         run: |
           set -euo pipefail

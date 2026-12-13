@@ -1,10 +1,10 @@
 // Defensive hooks: neutral IR, one canonical Node body, per-target wrappers.
 import { test, expect } from 'bun:test';
 import {
-  parseHook, parsePolicy, claudeMatcher, CLAUDE_EVENTS, OPENCODE_EVENTS,
+  parseHook, parsePolicy, CLAUDE_EVENTS, OPENCODE_EVENTS,
   type Setup, type Hook,
 } from '@jbr589/core';
-import { claudeEmitter } from '@jbr589/emitter-claude-code';
+import { claudeEmitter, claudeMatcher } from '@jbr589/emitter-claude-code';
 import { opencodeEmitter } from '@jbr589/emitter-opencode';
 
 const policy = parsePolicy(`
@@ -115,7 +115,9 @@ test('opencode: thin JS plugin imports evaluate() + opencode.json plugin array',
   expect(body.contents).toContain('canonical body');
   expect(plugin.contents).toContain('"tool.execute.before"');
   expect(plugin.contents).toContain('ProtectGeneratedPlugin');
-  expect(plugin.contents).toContain('if (v.block) throw new Error(v.message)');
+  expect(plugin.contents).toContain(
+    'if (v.block) throw new Error(v.message || v.reason || "blocked by hook protect-generated")',
+  );
   // filter on the matched tools (write/edit)
   expect(plugin.contents).toContain('"edit"');
   expect(plugin.contents).toContain('"write"');

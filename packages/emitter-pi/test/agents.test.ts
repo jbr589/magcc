@@ -5,8 +5,8 @@
 // parse-lossy-validation tests in packages/cli/test).
 //
 // Test file dedicated to agents (`hooks.test.ts` covers hooks, separately).
-import { describe, test, expect, afterEach } from 'bun:test';
-import { mkdtempSync, mkdirSync, writeFileSync, chmodSync, readFileSync, existsSync } from 'node:fs';
+import { describe, test, expect, afterEach, afterAll } from 'bun:test';
+import { mkdtempSync, mkdirSync, writeFileSync, chmodSync, readFileSync, existsSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parseAgent, parsePolicy, type Setup } from '@jbr589/core';
@@ -582,4 +582,134 @@ Body.`, 'probe-agent');
   test('timeout → the GRANDCHILD spawned in a separate SESSION (setsid, reproduction of bash.js:56) is also killed', async () => {
     await probeTimeoutKillsGrandchild(shimSeparateSession);
   }, 10000);
+});
+
+// ─── 8. The task reaches `pi` on STDIN, never as an argument (I-8, D7) ───────────────
+// A task read as an argument can be taken for an option (`--tools=write,bash` would widen the
+// child's tool list, `-x` is rejected) or for a file to attach (`@/path`). The emitted runtime
+// therefore writes the task to the child's standard input (closed after the write) and never
+// puts it in argv. Rules pinned here: the shim `pi` below records argv (one argument per line)
+// and then reads stdin to EOF into two files of a temporary folder (removed in `afterAll`).
+describe('8. Task transmitted on stdin (derived proof, real execution of the emitted literal)', () => {
+  const savedPath = process.env.PATH;
+  const savedTimeout = process.env.MAGCC_SUBAGENT_TIMEOUT_MS;
+  const roots: string[] = [];
+
+  afterEach(() => {
+    if (savedPath === undefined) delete process.env.PATH;
+    else process.env.PATH = savedPath;
+    if (savedTimeout === undefined) delete process.env.MAGCC_SUBAGENT_TIMEOUT_MS;
+    else process.env.MAGCC_SUBAGENT_TIMEOUT_MS = savedTimeout;
+  });
+  afterAll(() => {
+    while (roots.length) rmSync(roots.pop()!, { recursive: true, force: true });
+  });
+
+  /** Shim that records argv and stdin. With `readStdin = false` it exits 0 without reading stdin. */
+  const recordingShim = (argvPath: string, stdinPath: string, readStdin: boolean): string =>
+    `#!/bin/sh\nfor a in "$@"; do printf '%s\\n' "$a"; done > '${argvPath}'\n` +
+    (readStdin ? `cat > '${stdinPath}'\n` : `: > '${stdinPath}'\n`) +
+    `echo shim-done\n`;
+
+  /** Emits the extension + one agent into a temp project, puts the shim on the PATH, loads the tool. */
+  async function setUpTool(readStdin: boolean) {
+    const a = parseAgent(`---
+id: probe-agent
+description: "d"
+tier: standard
+capabilities: [read]
+---
+Body.`, 'probe-agent');
+    const files = emitPiAgents(setupOf({ agents: [a] }));
+    const ext = files.find((f) => f.path === '.pi/extensions/magcc-subagents/index.ts')!;
+    const agentMd = files.find((f) => f.path === '.pi/agents/probe-agent.md')!;
+
+    const root = mkdtempSync(join(tmpdir(), 'pi-subagent-stdin-'));
+    roots.push(root);
+    mkdirSync(join(root, '.pi/extensions/magcc-subagents'), { recursive: true });
+    mkdirSync(join(root, '.pi/agents'), { recursive: true });
+    writeFileSync(join(root, ext.path), ext.contents);
+    writeFileSync(join(root, agentMd.path), agentMd.contents);
+    for (const [pkg, body] of [
+      ['typebox', 'export const Type = { Object: (s) => s, String: (o) => o };\n'],
+      ['@earendil-works/pi-coding-agent', 'export const noop = 0;\n'],
+    ] as const) {
+      mkdirSync(join(root, 'node_modules', pkg), { recursive: true });
+      writeFileSync(join(root, 'node_modules', pkg, 'package.json'), JSON.stringify({ name: pkg, version: '0.0.0', main: 'index.ts' }));
+      writeFileSync(join(root, 'node_modules', pkg, 'index.ts'), body);
+    }
+    const argvPath = join(root, 'argv.txt');
+    const stdinPath = join(root, 'stdin.txt');
+    const binDir = join(root, 'bin');
+    mkdirSync(binDir, { recursive: true });
+    writeFileSync(join(binDir, 'pi'), recordingShim(argvPath, stdinPath, readStdin));
+    chmodSync(join(binDir, 'pi'), 0o755);
+    process.env.PATH = `${binDir}:${process.env.PATH ?? ''}`;
+    // A shim that never sees EOF on stdin would hang: the timeout turns that into a failure.
+    process.env.MAGCC_SUBAGENT_TIMEOUT_MS = '8000';
+
+    const mod: any = await import(join(root, '.pi/extensions/magcc-subagents/index.ts'));
+    let tool: any = null;
+    mod.default({ registerTool: (t: any) => { tool = t; } });
+    const run = (task: string) => tool.execute('id', { agent: 'probe-agent', task }, undefined, () => {}, { cwd: root });
+    return { run, argvPath, stdinPath };
+  }
+
+  test.each(['--tools=write,bash', '@/etc/hostname', '-x hello'])(
+    'task %p: absent from argv, delivered whole on stdin (stdin closed, so the shim terminates)',
+    async (task) => {
+      const { run, argvPath, stdinPath } = await setUpTool(true);
+      await run(task);
+      const argv = readFileSync(argvPath, 'utf-8').split('\n');
+      expect(argv).not.toContain(task);
+      expect(readFileSync(argvPath, 'utf-8')).not.toContain(task);
+      expect(readFileSync(stdinPath, 'utf-8')).toBe(task);
+    },
+    15000,
+  );
+
+  test('a 1 MiB task is delivered intact on stdin', async () => {
+    const { run, argvPath, stdinPath } = await setUpTool(true);
+    const task = '0123456789abcdef\n'.repeat(65536).slice(0, 1024 * 1024);
+    expect(task.length).toBe(1024 * 1024);
+    await run(task);
+    const got = readFileSync(stdinPath, 'utf-8');
+    expect(got.length).toBe(task.length);
+    expect(got === task).toBe(true);
+    expect(readFileSync(argvPath, 'utf-8').length).toBeLessThan(1000);
+  }, 15000);
+
+  test('pi exiting 0 without reading stdin (1 MiB task): no uncaught exception, the result is returned', async () => {
+    const { run } = await setUpTool(false);
+    const task = 'z'.repeat(1024 * 1024);
+    const uncaught: unknown[] = [];
+    const onUncaught = (e: unknown) => { uncaught.push(e); };
+    process.on('uncaughtException', onUncaught);
+    try {
+      const result = await run(task);
+      expect(result.content[0].text).toContain('shim-done');
+      // Let a late EPIPE on the stdin socket surface before checking.
+      await new Promise((r) => setTimeout(r, 200));
+    } finally {
+      process.off('uncaughtException', onUncaught);
+    }
+    expect(uncaught).toEqual([]);
+  }, 15000);
+
+  test.each([['empty', ''], ['blank', '   ']])(
+    'the %s task is refused with an explicit error, and pi is never launched',
+    async (_label, task) => {
+      const { run, argvPath } = await setUpTool(true);
+      let err: unknown;
+      try {
+        await run(task);
+      } catch (e) {
+        err = e;
+      }
+      expect(err).toBeInstanceOf(Error);
+      expect((err as Error).message).toMatch(/task/i);
+      expect(existsSync(argvPath)).toBe(false);
+    },
+    15000,
+  );
 });

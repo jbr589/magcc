@@ -9,11 +9,26 @@
 
 import {
   type Emitter, type Setup, type EmittedFile, type Tier, type Command, type Hook,
-  type HookLib, type McpServer, type Agent, type Memory, type ModelPolicy,
+  type HookLib, type HookSelector, type HookOnlySelector, type McpServer, type Agent, type Memory, type ModelPolicy,
   effectiveCapabilities, isReadOnly, claudeToolsForCapabilities, generatedHeaderFor, provenanceSource, guardrailsSource, yamlString,
-  CLAUDE_EVENTS, HOOK_EVENT_ORDER, claudeMatcher, renderGuardrailsBody,
+  CLAUDE_EVENTS, CLAUDE_TOOLS, HOOK_EVENT_ORDER, isHookOnlySelector, supportsHookMatch, renderGuardrailsBody,
   translateCommandBody, resolveEffort,
 } from '@jbr589/core';
+
+const HOOK_ONLY_TOOLS: Record<HookOnlySelector, string> = {
+  'ask-user': 'AskUserQuestion',
+  'launch-agent': 'Agent',
+  'invoke-skill': 'Skill',
+  'enter-worktree': 'EnterWorktree',
+};
+
+const HOOK_MATCH_FEATURES = new Set(Object.keys(HOOK_ONLY_TOOLS).map((selector) => `hook:match:${selector}`));
+
+export function claudeMatcher(match: HookSelector[]): string {
+  const tools = match.flatMap((selector) =>
+    isHookOnlySelector(selector) ? [HOOK_ONLY_TOOLS[selector]] : CLAUDE_TOOLS[selector]);
+  return [...new Set(tools)].sort().join('|');
+}
 
 /** Hook emitted by this target (targets missing = all, otherwise it must contain the id). */
 function targetsClaude(h: Hook): boolean {
@@ -48,6 +63,15 @@ function claudeCommand(c: Command, policy: ModelPolicy, provenance?: Record<stri
   const effort = resolveEffort(policy, policy.default_provider, c.tier ?? 'inherit', c.effort);
   // `mcp:<id>` → `mcp__<id>__*`; invalid capabilities were already dropped at parse time.
   const tools = claudeToolsForCapabilities(c.capabilities ?? []);
+  // Explicit loss (D4): `allowed-tools: Bash` pre-approves EVERY shell command while the command
+  // runs; the output is unchanged, but the build must not stay silent about it.
+  if ((c.capabilities ?? []).includes('shell')) {
+    console.warn(
+      `WARN: command "${c.id}": capability "shell" is emitted as allowed-tools "Bash" on claude-code, ` +
+      `which pre-approves every shell command while the command runs; ` +
+      `drop "shell" if the command does not need it.`,
+    );
+  }
 
   const fm = ['---', `description: ${yamlString(c.description)}`];
   if (model) fm.push(`model: ${model}`);
@@ -68,7 +92,7 @@ function nodeBodyWithHeader(impl: string, id: string, provenance?: Record<string
 }
 
 /** Builds the `hooks` block of settings.json (per event, canonical order). */
-function claudeHooksBlock(hooks: Hook[]): Record<string, unknown[]> {
+function claudeHooksBlock(hooks: (Hook & { match: HookSelector[] })[]): Record<string, unknown[]> {
   const block: Record<string, unknown[]> = {};
   for (const ev of HOOK_EVENT_ORDER) {
     const forEvent = hooks.filter((h) => h.event === ev);
@@ -160,7 +184,9 @@ function claudeMemory(memory?: Memory, provenance?: Record<string, string>): Emi
  * The two files are independent: either can exist without the other.
  */
 function claudeSettings(hooks: Hook[], hookLibs: HookLib[], mcp: McpServer[], provenance?: Record<string, string>): EmittedFile[] {
-  const sortedHooks = [...hooks].filter(targetsClaude).sort((a, b) => a.id.localeCompare(b.id));
+  const sortedHooks = hooks.filter(targetsClaude)
+    .filter((h) => supportsHookMatch(h, HOOK_MATCH_FEATURES))
+    .sort((a, b) => a.id.localeCompare(b.id));
   const sortedMcp = [...mcp].sort((a, b) => a.id.localeCompare(b.id));
   const files: EmittedFile[] = sortedHooks.map((h) => ({
     path: `.claude/hooks/${h.id}.mjs`,
@@ -232,7 +258,7 @@ export const claudeEmitter: Emitter = {
     'agent', 'command', 'tier', 'capabilities', 'access:readonly',
     'hooks', 'event:session-start', 'event:prompt-submit', 'event:pre-tool',
     'event:post-tool', 'event:stop', 'event:session-end', 'mcp', 'memory:guardrails',
-    'effort', 'provenance-label',
+    'effort', 'provenance-label', ...HOOK_MATCH_FEATURES,
   ]),
 
   emit(setup: Setup): EmittedFile[] {

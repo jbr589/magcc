@@ -21,6 +21,7 @@ import {
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { findPublicReadme } from './public-readme.mjs';
+import { INLINED } from './inlined-deps.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(HERE, '..', '..');
@@ -69,7 +70,7 @@ const OPTIONAL_FILES = [
 ];
 
 // ─── 3. Notices of the inlined third-party components ────────────────────────────────────────
-const INLINED = ['yaml', 'smol-toml'];
+// `INLINED` lives in `inlined-deps.mjs`, shared with the `check:deps` audit (synthetic manifest).
 const notices = [
   '# Third-party notices',
   '',

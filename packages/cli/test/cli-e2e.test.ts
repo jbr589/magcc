@@ -74,6 +74,31 @@ afterEach(() => {
   }
 });
 
+test('cli build warns of unsupported ask-user filters and emits no hook on those targets', () => {
+  const dir = mkFixture();
+  const hooks = join(dir, 'setup', 'hooks');
+  mkdirSync(join(hooks, 'impl'), { recursive: true });
+  writeFileSync(join(hooks, 'journal.toml'), 'event = "post-tool"\nmatch = ["ask-user"]\n');
+  writeFileSync(join(hooks, 'impl', 'journal.mjs'), 'export function evaluate() {}');
+  writeFileSync(join(hooks, 'invalid.toml'), 'event = "post-tool"\nmatch = ["ask-users"]\n');
+  writeFileSync(join(hooks, 'impl', 'invalid.mjs'), 'export function evaluate() {}');
+
+  const result = runCli(['build', dir]);
+  expect(result.exitCode, result.stderr).toBe(0);
+  const warnings = result.stderr.split('\n').filter((line) => line.includes('cannot express "hook:match:ask-user"'));
+  expect(warnings).toHaveLength(2);
+  for (const target of ['opencode', 'pi']) {
+    expect(warnings.some((line) => line.startsWith(`WARN: target "${target}"`) && line.includes('hook "journal"'))).toBe(true);
+  }
+  const settings = JSON.parse(readFileSync(join(dir, '.claude', 'settings.json'), 'utf8'));
+  expect(settings.hooks.PostToolUse).toHaveLength(1);
+  expect(settings.hooks.PostToolUse[0].matcher).toMatch(/^[A-Za-z]+$/);
+  expect(existsSync(join(dir, '.claude', 'hooks', 'journal.mjs'))).toBe(true);
+  expect(existsSync(join(dir, '.claude', 'hooks', 'invalid.mjs'))).toBe(false);
+  expect(existsSync(join(dir, '.opencode', 'plugins', 'journal.js'))).toBe(false);
+  expect(existsSync(join(dir, '.pi', 'extensions', 'journal', 'index.ts'))).toBe(false);
+});
+
 // ── real build on disk ───────────────────────────────────────────────────
 test('cli build: exit 0, emits the expected files on disk (never in the repository)', () => {
   const dir = mkFixture();
@@ -352,34 +377,37 @@ test('cli build: two agent files declaring the SAME id → fail-fast error namin
 });
 
 // ── collision of the EMITTED PATH between two DIFFERENT sources (hook vs lib) ─
-// `assertUniqueIds` only compares within ONE collection (hooks among
-// themselves, libs never compared at all): it cannot see this cross-kind
-// collision coming. A hook whose id contains "lib/" and whose body therefore
-// lives under `impl/lib/<x>.mjs` lands in the SAME directory as the shared
-// Node libraries (`loadHookLibs` scans `impl/lib/*.mjs`): the hook AND the lib
-// are then emitted under the SAME target path `.claude/hooks/lib/<x>.mjs` —
-// exactly the safety net `assertNoPathCollisions` is meant to catch.
+// A hook id containing "/" ("lib/shared") used to be a path-collision risk: its
+// body lived under `impl/lib/<x>.mjs`, the directory of the shared Node libs
+// (`loadHookLibs` scans `impl/lib/*.mjs`), so the hook and the lib were emitted
+// under the same target path `.claude/hooks/lib/<x>.mjs`. That cross-kind
+// collision is now closed upstream: entity ids are validated at parse time, and
+// "lib/shared" is outside the id vocabulary. The hook is therefore WARNed about
+// (the WARN quotes the raw value) and falls back to the id derived from its file
+// name ("shared-hook"); the shared lib keeps its own path. `assertNoPathCollisions`
+// remains the safety net behind this validation.
 const LIB_COLLIDE_HOOK_TOML = `id = "lib/shared"
 description = "Hook whose id collides with a shared lib."
 event = "pre-tool"
 match = ["write"]
 contract = "block-on-exit-2"`;
 
-test('cli build: hook id "lib/shared" + lib "shared.mjs" → same emitted path → collision detected (assertNoPathCollisions)', () => {
+const SHARED_LIB_SRC = 'export function evaluate() { return { block: false }; }';
+
+test('cli build: hook id "lib/shared" is refused at parse → WARN quoting it, hook falls back to "shared-hook", lib keeps lib/shared.mjs', () => {
   const dir = mkdtempSync(join(tmpdir(), 'magcc-e2e-pathcol-'));
   dirsToClean.push(dir);
   mkdirSync(join(dir, 'setup', 'hooks', 'impl', 'lib'), { recursive: true });
   writeFileSync(join(dir, 'setup', 'model-policy.toml'), POLICY);
   writeFileSync(join(dir, 'setup', 'hooks', 'shared-hook.toml'), LIB_COLLIDE_HOOK_TOML);
-  writeFileSync(
-    join(dir, 'setup', 'hooks', 'impl', 'lib', 'shared.mjs'),
-    'export function evaluate() { return { block: false }; }',
-  );
+  writeFileSync(join(dir, 'setup', 'hooks', 'impl', 'lib', 'shared.mjs'), SHARED_LIB_SRC);
   const r = runCli(['build', dir]);
-  expect(r.exitCode).not.toBe(0);
-  expect(r.stderr).toContain('.claude/hooks/lib/shared.mjs');
-  expect(r.stderr).toContain('emitted path collision');
-  expect(existsSync(join(dir, '.claude'))).toBe(false);
+  expect(r.exitCode).toBe(0);
+  expect(r.stderr).toContain('WARN');
+  expect(r.stderr).toContain('"lib/shared"');
+  expect(r.stderr).not.toContain('emitted path collision');
+  expect(existsSync(join(dir, '.claude', 'hooks', 'shared-hook.mjs'))).toBe(true);
+  expect(readFileSync(join(dir, '.claude', 'hooks', 'lib', 'shared.mjs'), 'utf8')).toContain(SHARED_LIB_SRC);
 });
 
 // ── unrecognised edge condition → "dead edge" WARN, not an error ─
@@ -421,7 +449,7 @@ test('cli build: hook without impl/<id>.mjs → "body not found" WARN and hook e
   // Hook declaration WITHOUT the sibling impl/orphan-gate.mjs file → fail-open to be reported.
   writeFileSync(
     join(dir, 'setup', 'hooks', 'orphan-gate.toml'),
-    'id = "orphan-gate"\nevent = "pre-tool"\nmatch = ["Bash"]\n',
+    'id = "orphan-gate"\nevent = "pre-tool"\nmatch = ["shell"]\n',
   );
   const r = runCli(['build', dir]);
   expect(r.exitCode).toBe(0);
@@ -439,7 +467,7 @@ test('cli build: hook without impl/<id>.mjs → "body not found" WARN and hook e
 // normalises at the I/O edge (`readSource`) — this test exercises it end to
 // end, by the only observable route: two builds, same bytes.
 test('cli build: CRLF sources produce outputs IDENTICAL to LF sources', () => {
-  const HOOK_TOML = 'id = "eol-gate"\nevent = "pre-tool"\nmatch = ["Write"]\nimpl = "impl/eol-gate.mjs"\n';
+  const HOOK_TOML = 'id = "eol-gate"\nevent = "pre-tool"\nmatch = ["write"]\nimpl = "impl/eol-gate.mjs"\n';
   const HOOK_IMPL = 'export function evaluate(payload) {\n  return { block: false };\n}\n';
 
   function buildWith(eol: 'lf' | 'crlf'): Map<string, string> {

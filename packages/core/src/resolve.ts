@@ -4,9 +4,9 @@
 // (`resolveInheritance`/`resolveSetupInheritance`). PURE: no I/O, no hard-coded path.
 import type {
   Tier, Effort, Access, Agent, ModelPolicy, Memory, Setup, SetupRaw, FeatureDemand,
-  EntryKind, EntryRef, Layering,
+  EntryKind, EntryRef, Layering, Hook, HookSelector,
 } from './ir-types';
-import { isValidEffort, isValidEntryKind } from './ir-types';
+import { isValidEffort, isValidEntryKind, isHookOnlySelector } from './ir-types';
 import { isReadOnly } from './emit-helpers';
 
 // ─── Resolution (pure) ────────────────────────────────────────────────────────
@@ -164,6 +164,15 @@ export function resolveMemoryKnowledge(setup: Setup): Setup {
 // the CLI PRINTS (I/O). This gives `capabilities()` a caller and provides the channel
 // for cross-target losses: `agent:mcp-binding`, `event:stop`, `capabilities`.
 
+function hookMatchFeatures(match: readonly HookSelector[]): string[] {
+  return [...new Set(match.filter(isHookOnlySelector))].map((selector) => `hook:match:${selector}`);
+}
+
+/** Skip an invalid or unsupported filter instead of widening it or emitting a dead hook. */
+export function supportsHookMatch(hook: Hook, capabilities: ReadonlySet<string>): hook is Hook & { match: HookSelector[] } {
+  return hook.match !== null && hookMatchFeatures(hook.match).every((feature) => capabilities.has(feature));
+}
+
 /**
  * Projects a setup into the list of its REQUESTED features (one per entity/feature).
  * It only requests what must be expressible:
@@ -202,8 +211,13 @@ export function setupFeatureDemands(setup: Setup): FeatureDemand[] {
     if (c.capabilities && c.capabilities.length)
       demands.push({ feature: 'capabilities', source, detail: `allowlist [${c.capabilities.join(', ')}]` });
   }
-  for (const h of setup.hooks ?? [])
-    demands.push({ feature: `event:${h.event}`, source: `hook "${h.id}"`, targets: h.targets });
+  for (const h of setup.hooks ?? []) {
+    if (h.match === null) continue;
+    const source = `hook "${h.id}"`;
+    demands.push({ feature: `event:${h.event}`, source, targets: h.targets });
+    for (const feature of hookMatchFeatures(h.match))
+      demands.push({ feature, source, targets: h.targets, detail: 'hook skipped on this target' });
+  }
   for (const s of setup.mcp ?? [])
     demands.push({ feature: 'mcp', source: `MCP server "${s.id}"` });
   // Provenance label (§11bis.11): one `provenance-label` request per mapped entry that has an

@@ -33,6 +33,10 @@ export const FEATURE_LABELS: Array<[token: string, label: string]> = [
   ['event:post-tool', 'Hook event `post-tool`'],
   ['event:stop', 'Hook event `stop`'],
   ['event:session-end', 'Hook event `session-end`'],
+  ['hook:match:ask-user', 'Hook selector `ask-user`'],
+  ['hook:match:enter-worktree', 'Hook selector `enter-worktree`'],
+  ['hook:match:invoke-skill', 'Hook selector `invoke-skill`'],
+  ['hook:match:launch-agent', 'Hook selector `launch-agent`'],
   ['memory:guardrails', 'Always-loaded guardrails'],
   ['option:packages', 'Emission option `packages` (extension packages)'],
   ['provenance-label', 'Provenance label in the header of inherited entries'],
@@ -53,7 +57,9 @@ export function demandedTokens(): Set<string> {
     commands: [{ id: 'c', description: 'c', tier: 'fast', capabilities: ['read'], args: [], body: '' }],
     hooks: (['session-start', 'prompt-submit', 'pre-tool', 'post-tool', 'stop', 'session-end'] as const)
       .map((event) => ({
-        id: event, description: event, event, match: [], contract: 'block-on-exit-2', impl: '',
+        id: event, description: event, event,
+        match: event === 'post-tool' ? ['ask-user', 'enter-worktree', 'invoke-skill', 'launch-agent'] : [],
+        contract: 'block-on-exit-2', impl: '',
       })),
     mcp: [{ id: 'm' } as never],
     memory: { guardrails: [{ id: 'g', body: '' } as never] },

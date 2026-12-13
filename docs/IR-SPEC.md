@@ -264,7 +264,7 @@ Neutral frontmatter + Markdown body = system prompt.
 
 ```markdown
 ---
-id: reviewer                 # stable slug (kebab) — identity key
+id: reviewer                 # stable slug (kebab, ENTITY_ID_RE — see below) — identity key
 name: "Reviewer"             # display name
 description: "Read-only review: structured grid, severities, confidentiality."
 extends: ~                   # inheritance (cf. §11); ~ = no base
@@ -280,6 +280,24 @@ mcp: [knowledge]             # references to declared MCP servers (§8)
 You are a **strictly read-only** review agent. You produce a structured
 review (blocking/major/minor severities), you never modify a file…
 ```
+
+> **Entity ids (closed vocabulary).** The `id` of an agent (and of a base), a command, a hook,
+> an MCP server (including `knowledge`) or a guardrail must be a **string** matching
+> `ENTITY_ID_RE = /^[a-z0-9][a-z0-9._-]*$/` (lowercase letters, digits, `.`, `_`, `-`; first
+> character a letter or digit), as tested by `isValidEntityId(id: unknown)`; `ENTITY_ID_RE`,
+> `isValidEntityId` and `InvalidEntityIdError` are exported by `@jbr589/core`. An id ends up in
+> emitted file paths, in a shell command line and in a JavaScript identifier, so a path
+> separator, a leading dot, a space or a non-string value (a YAML number is never coerced) is
+> refused. A declared `id` outside the vocabulary produces a `WARN` and **falls back to the
+> id derived from the file name** (`fallbackId`) when that one is valid. When the fallback is
+> invalid too, the pure `parse*` function **throws `InvalidEntityIdError`** instead of
+> returning an entity (a direct caller of the core never emits an invalid id); each loader of
+> the CLI catches that error, emits a `WARN` and **drops the entity** before any read derived
+> from the id. Pipelines are unchanged. As a last barrier, the CLI refuses any emitted path
+> that resolves outside the output folder (`resolveOutputPath(outBase, relPath)`: an absolute
+> path or a leading `..` is a hard error), for the write of `build`, the read of `check` and
+> the `rm` of `--prune`. Symbolic links are not followed (a `.claude/` linked elsewhere is a
+> legitimate layout).
 
 ### 6.1 Neutral capability vocabulary → tool names per backend
 
@@ -352,7 +370,7 @@ The declaration is neutral; the logic lives exactly once in Node (P3).
 id          = "check-encoding"
 description  = "Refuses writes to sensitive files without a traced ack."
 event       = "pre-tool"          # neutral event vocabulary (§7.1)
-match       = ["write", "edit"]   # selectors in neutral capabilities
+match       = ["write", "edit"]   # neutral tool selectors
 impl        = "impl/check-encoding.mjs"
 contract    = "block-on-exit-2"   # 0 = allows, 2 = blocks (stderr reported back)
 ```
@@ -384,6 +402,14 @@ contract    = "block-on-exit-2"   # 0 = allows, 2 = blocks (stderr reported back
 > have **no** blocking lever — the wrapper `throw`s (caught as a non-fatal
 > `ExtensionError`, logged) for lack of anything better. A `targets: ["pi"]` hook on one of these last five
 > events that **counts on** an effective block targets the wrong harness.
+
+For tool events, `match` accepts the base tool selectors `read`, `write`, `edit`,
+`shell`, `search`, `web`, and the hook-only selectors `ask-user`, `enter-worktree`,
+`invoke-skill`, `launch-agent`. A native name or regex is not a selector.
+Unknown values are dropped with a `WARN`. An absent or empty list matches all tools;
+a malformed list or a nonempty list with no valid selector skips the hook.
+Hook-only selectors do not grant permissions. Each requests `hook:match:<selector>`;
+a target without that token in `capabilities()` skips the hook and warns at build time.
 
 **Note on Hook neutrality**: the `targets` field (list of harness ids, e.g.
 `targets = ["claude-code"]`) is a first-class declarative syntax — parsed
@@ -425,8 +451,16 @@ forces trust; any mitigation (outside the IR) and the residual risk are accepted
   of the `.mjs`. Native contract: `exit 2` blocks, `stderr` is reported back.
 - **opencode**: already hosts Node in process → a thin `.js` plugin **imports
   `evaluate`** from the canonical `.mjs` (no spawn), builds the `payload`,
-  and `throw`s `message` if `block` (filters the write tools, maps
-  `{tool_input}`) + adds it to the `plugin` array of `opencode.json`.
+  and `throw`s `message || reason` if `block` (falling back to a default text naming the hook, so an empty message never yields an empty error)
+  + adds it to the `plugin` array of `opencode.json`. For the tool events the wrapper filters on
+  the matched tools and passes the body the **complete tool arguments** as `tool_input`, with
+  `file_path` added when the tool names one (`file_path` or `filePath`), plus `tool_name` and
+  `session_id`; there is no longer a `file_path` filter, so a hook on the shell tool sees the
+  command. The arguments are read where the opencode plugin types put them: in `output.args`
+  for `tool.execute.before` (`pre-tool`) and in `input.args` for `tool.execute.after`
+  (`post-tool`). The shell tool of opencode (2.5.1) takes `command`, `workdir` and `timeout`. A hook
+  matching `shell` is matched against both tool ids `bash` and `shell` (opencode 2.5.1 maps `bash` to the
+  canonical id `shell`; the name the plugin receives has not been observed on a real run).
 - **pi**: one thin TS extension per hook (`.pi/extensions/<id>/index.ts`) that
   **spawns `node`** on the canonical `.mjs` copied alongside it under
   `.pi/magcc-hooks/<id>.mjs` (+ `.pi/magcc-hooks/lib/<name>` for the `hookLibs`),
@@ -460,7 +494,8 @@ no `jq`, no coreutils) that exposes two exports:
   session marker: reading mtime, writing) — deterministic
   for a given `(payload, disk state)` pair. `payload` is the JSON received from the
   harness (`{ tool_input?, prompt?, session_id?, ... }` depending on `event`). Returns
-  `{ block: false }` or `{ block: true, message: string }`.
+  `{ block: false }` or `{ block: true, message: string }`. The contract field is `message`;
+  the opencode wrapper also tolerates `reason` (it reads `message || reason`).
 - `main()` — reads **stdin** (JSON), calls `evaluate`, then: if `block`, writes
   `message` to `stderr` and `process.exit(2)`; otherwise `process.exit(0)`. The only
   function to do **stream** I/O (stdin/stderr/exit) — it isolates
@@ -574,7 +609,7 @@ memory output (never an error).
 
 ```markdown
 ---
-id: parity-zero-drift        # stable slug (kebab) — identity key + deterministic sort
+id: parity-zero-drift        # stable slug (kebab, §6 ids) — identity key + deterministic sort
 title: "0-drift parity"      # optional — display title (default: id)
 severity: critical           # optional — CLOSED vocabulary (see below)
 applies_to:                  # optional — indicative scope (glob); at step 2,
@@ -590,7 +625,7 @@ Fields (taken **verbatim** by the core, §9):
 
 | field | type | required | role |
 |---|---|---|---|
-| `id` | `string` (kebab) | ✅ | identity key + **deterministic sort order** (idempotence R2) |
+| `id` | `string` (kebab, `ENTITY_ID_RE`, cf. §6) | ✅ | identity key + **deterministic sort order** (idempotence R2); outside the vocabulary → `WARN` and fallback on the file name, or dropped (§6) |
 | `title` | `string` | — | display title; default = `id` |
 | `applies_to` | `string[]` | — | indicative scope (glob). **Step 2: annotation rendered in the body**, not a native path scope (cf. V-next) |
 | `severity` | closed enum | — | criticality of an omission — **closed vocabulary** (below) |

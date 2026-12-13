@@ -1,7 +1,8 @@
 // @jbr589/core — Parsing layer (YAML/TOML frontmatter → IR): PURE submodule.
 //
 // Private frontmatter helpers (`FM_RE`, `normalizeLineEndings`), private
-// closed-vocabulary validators (`validateCapabilities`, `validateTier`, `validateOptionalTier`,
+// closed-vocabulary validators (`validateEntityId` — ids of agents/commands/hooks/MCP/guardrails —,
+// `validateCapabilities`, `validateTier`, `validateOptionalTier`,
 // `validateHookEvent`, `validateGuardrailSeverity`, `validateDepRefs` — the "WARN +
 // drop, never a silent cast" doctrine, CLAUDE.md) and exported parsers (`parseAgent`,
 // `parseCommand`, `parsePolicy`, `parseHook`, `parseMcp`, `parseGuardrail`, `parseMemory`,
@@ -17,11 +18,13 @@ import { parse as parseYaml } from 'yaml';
 import { parse as parseToml } from 'smol-toml';
 import type {
   Tier, Effort, Capability, Access, Agent, ModelPolicy, CommandArg, Command,
-  HookEvent, Hook, McpServer, GuardrailSeverity, Guardrail, Memory,
+  HookEvent, Hook, HookSelector, McpServer, GuardrailSeverity, Guardrail, Memory,
 } from './ir-types';
 import {
   BASE_CAPABILITIES,
+  HOOK_SELECTORS, isHookSelector,
   isValidCapability, isValidTier, isValidEffort, isValidHookEvent, isValidGuardrailSeverity,
+  isValidEntityId, InvalidEntityIdError,
 } from './ir-types';
 import { parseDepRef, type DepRef } from './deps';
 import type { Pipeline, PipelineNode, PipelineEdge, PipelineStateVar, PipelineNodeType } from './pipeline';
@@ -87,6 +90,28 @@ function validateAccess(raw: unknown, owner: string): Access | undefined {
   return out;
 }
 
+/**
+ * Validates an entity `id` at parse time (closed vocabulary `ENTITY_ID_RE`). Absent/`null` → the
+ * file-derived `fallbackId`, no WARN. A declared id outside the vocabulary (bad string or a
+ * non-string such as a YAML number) → WARN quoting the raw value + fallback on `fallbackId`.
+ * If `fallbackId` is invalid too, throws `InvalidEntityIdError`: the pure parser never returns an
+ * id that could reach an emitted path, a shell line or a JavaScript identifier. Never a cast.
+ */
+function validateEntityId(raw: unknown, fallbackId: string, kind: string): string {
+  if (raw === undefined || raw === null) {
+    if (isValidEntityId(fallbackId)) return fallbackId;
+    throw new InvalidEntityIdError(kind, raw, fallbackId);
+  }
+  if (isValidEntityId(raw)) return raw;
+  if (!isValidEntityId(fallbackId)) throw new InvalidEntityIdError(kind, raw, fallbackId);
+  console.warn(
+    `WARN: ${kind} "${typeof raw === 'string' ? raw : JSON.stringify(raw)}": id outside the vocabulary ` +
+    `(lowercase letters, digits, ".", "_", "-"; first character a letter or digit) ` +
+    `→ falling back to "${fallbackId}" (explicit loss, P2).`,
+  );
+  return fallbackId;
+}
+
 /** Validates a required `tier`: falls back to `fallback` + WARN if outside the vocabulary. */
 function validateTier(raw: unknown, owner: string, fallback: Tier): Tier {
   if (raw === undefined || raw === null) return fallback;
@@ -149,6 +174,43 @@ function validateGuardrailSeverity(raw: unknown, owner: string): GuardrailSeveri
     `→ dropped, no annotation (explicit loss, P2).`,
   );
   return undefined;
+}
+
+/**
+ * Validates a hook's optional `targets` (closed vocabulary = emitter ids): absent/`null`
+ * → `undefined` (all targets, no WARN). A non-list, a non-string entry, or — when the
+ * `known` table is passed — an id outside the table is DROPPED with an explicit WARN
+ * (never a silent cast: a typo such as `"Pi"` would otherwise make the hook vanish from
+ * every target without a trace). Nothing valid left → `[]` (the hook targets no emitter,
+ * stated in the WARN). The table is a PARAMETER: the core knows no emitter id and does no
+ * I/O (the CLI derives it from `EMITTERS`); without a table only the FORM is validated.
+ */
+function validateHookTargets(raw: unknown, owner: string, known?: Iterable<string>): string[] | undefined {
+  if (raw === undefined || raw === null) return undefined;
+  if (!Array.isArray(raw)) {
+    console.warn(`WARN: ${owner}: "targets" is not a list → no target kept, the hook targets no emitter (explicit loss, P2).`);
+    return [];
+  }
+  const table = known ? new Set(known) : undefined;
+  const out: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== 'string') {
+      console.warn(`WARN: ${owner}: targets entry ${JSON.stringify(item)} is not a string → dropped (explicit loss, P2).`);
+      continue;
+    }
+    if (table && !table.has(item)) {
+      console.warn(
+        `WARN: ${owner}: target "${item}" outside the vocabulary (${[...table].join(', ')}) ` +
+        `→ dropped (explicit loss, P2).`,
+      );
+      continue;
+    }
+    out.push(item);
+  }
+  if (raw.length > 0 && out.length === 0) {
+    console.warn(`WARN: ${owner}: no valid target left in "targets" → the hook targets no emitter (explicit loss, P2).`);
+  }
+  return out;
 }
 
 /**
@@ -271,10 +333,10 @@ export function parseAgent(md: string, fallbackId: string): Agent {
   const m = normalizeLineEndings(md).match(FM_RE);
   if (!m) throw new Error(`agent "${fallbackId}": YAML frontmatter missing`);
   const fm = (parseYaml(m[1]) ?? {}) as Record<string, unknown>;
-  const id = (fm.id as string) ?? fallbackId;
+  const id = validateEntityId(fm.id, fallbackId, 'agent');
   return {
     id,
-    name: (fm.name as string) ?? (fm.id as string) ?? fallbackId,
+    name: (fm.name as string) ?? id,
     description: (fm.description as string) ?? '',
     tier: validateTier(fm.tier, `agent "${id}"`, 'standard'),
     effort: validateOptionalEffort(fm.effort, `agent "${id}"`),
@@ -291,7 +353,7 @@ export function parseCommand(md: string, fallbackId: string): Command {
   const m = normalizeLineEndings(md).match(FM_RE);
   if (!m) throw new Error(`command "${fallbackId}": YAML frontmatter missing`);
   const fm = (parseYaml(m[1]) ?? {}) as Record<string, unknown>;
-  const id = (fm.id as string) ?? fallbackId;
+  const id = validateEntityId(fm.id, fallbackId, 'command');
   return {
     id,
     description: (fm.description as string) ?? '',
@@ -352,25 +414,44 @@ export function parsePolicy(toml: string, owner = 'model-policy'): ModelPolicy {
   };
 }
 
+function validateHookMatch(raw: unknown, owner: string): HookSelector[] | null {
+  if (raw === undefined) return [];
+  if (!Array.isArray(raw)) {
+    console.warn(`WARN: ${owner}: "match" is not a list → hook skipped.`);
+    return null;
+  }
+  const selectors: HookSelector[] = [];
+  for (const selector of raw) {
+    if (isHookSelector(selector)) selectors.push(selector);
+    else console.warn(
+      `WARN: ${owner}: match selector ${JSON.stringify(selector)} outside the vocabulary ` +
+      `(${HOOK_SELECTORS.join(', ')}) → dropped.`,
+    );
+  }
+  if (raw.length && !selectors.length) {
+    console.warn(`WARN: ${owner}: "match" has no valid selectors → hook skipped.`);
+    return null;
+  }
+  return selectors;
+}
+
 /**
- * Parses a hook declaration (`hooks/<id>.toml`). The `impl` field stays empty
- * (the core is pure): it is the CLI that reads the sibling `.mjs` and fills it in.
- * `requires`: form validated here (WARN + drop, `validateDepRefs`); only set
- * when non-empty (like `targets`) — the existence of the referent is validated
- * downstream, at setup level (`projectDependencyGraph`, ./deps).
+ * Parses a hook declaration (`hooks/<id>.toml`). The CLI fills in `impl` from the
+ * sibling `.mjs`. Match selectors and known targets are validated here; the
+ * existence of entries named by `requires` is validated at setup level.
  */
-export function parseHook(toml: string, fallbackId: string): Hook {
+export function parseHook(toml: string, fallbackId: string, knownTargets?: Iterable<string>): Hook {
   const t = (parseToml(toml) ?? {}) as Record<string, unknown>;
-  const id = (t.id as string) ?? fallbackId;
+  const id = validateEntityId(t.id, fallbackId, 'hook');
   const requires = validateDepRefs(t.requires, `hook "${id}"`);
   return {
     id,
     description: (t.description as string) ?? '',
     event: validateHookEvent(t.event, `hook "${id}"`),
-    match: (t.match as string[]) ?? [],
+    match: validateHookMatch(t.match, `hook "${id}"`),
     contract: (t.contract as string) ?? 'block-on-exit-2',
     impl: '',
-    targets: (t.targets as string[] | undefined) || undefined,
+    targets: validateHookTargets(t.targets, `hook "${id}"`, knownTargets),
     ...(requires.length ? { requires } : {}),
   };
 }
@@ -383,7 +464,7 @@ export function parseHook(toml: string, fallbackId: string): Hook {
 export function parseMcp(toml: string, fallbackId: string): McpServer {
   const t = (parseToml(toml) ?? {}) as Record<string, unknown>;
   return {
-    id: (t.id as string) ?? fallbackId,
+    id: validateEntityId(t.id, fallbackId, 'mcp server'),
     transport: (t.transport as 'stdio' | 'http') ?? 'stdio',
     command: t.command as string[] | undefined,
     url: t.url as string | undefined,
@@ -403,7 +484,7 @@ export function parseGuardrail(md: string, fallbackId: string): Guardrail {
   const m = normalizeLineEndings(md).match(FM_RE);
   if (!m) throw new Error(`guardrail "${fallbackId}": YAML frontmatter missing`);
   const fm = (parseYaml(m[1]) ?? {}) as Record<string, unknown>;
-  const id = (fm.id as string) ?? fallbackId;
+  const id = validateEntityId(fm.id, fallbackId, 'guardrail');
   const out: Guardrail = { id, body: m[2].trim() };
   if (fm.title !== undefined) out.title = fm.title as string;
   if (fm.applies_to !== undefined) out.applies_to = fm.applies_to as string[];

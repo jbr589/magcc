@@ -12,7 +12,12 @@ import {
   parseAgent, parseCommand, parseHook, parsePolicy,
   type Setup, type Hook, type Guardrail, type Memory,
 } from '@jbr589/core';
-import { claudeEmitter } from '@jbr589/emitter-claude-code';
+import { claudeEmitter, claudeMatcher } from '@jbr589/emitter-claude-code';
+
+test('ask-user is a hook-only matcher for AskUserQuestion', () => {
+  expect(claudeMatcher(['ask-user'])).toBe('AskUserQuestion');
+  expect(claudeEmitter.capabilities().has('hook:match:ask-user')).toBe(true);
+});
 
 function spyOnWarn() {
   const calls: string[] = [];
@@ -510,6 +515,7 @@ Body.`, 'apex-effort-agent');
       'access:readonly', 'agent', 'capabilities', 'command', 'effort',
       'event:post-tool', 'event:pre-tool', 'event:prompt-submit', 'event:session-end',
       'event:session-start', 'event:stop', 'hooks', 'mcp', 'memory:guardrails', 'provenance-label', 'tier',
+      'hook:match:ask-user', 'hook:match:launch-agent', 'hook:match:invoke-skill', 'hook:match:enter-worktree',
     ].sort());
   });
 });

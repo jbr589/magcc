@@ -48,9 +48,11 @@
 // Only exports: `emitPiHooks(setup): EmittedFile[]` + `HOOK_TOKENS: string[]`.
 
 import {
-  type EmittedFile, type Hook, type HookEvent, type Setup,
-  generatedHeaderFor, provenanceSource, HOOK_EVENT_ORDER,
+  type EmittedFile, type Hook, type HookEvent, type HookSelector, type Setup,
+  generatedHeaderFor, provenanceSource, HOOK_EVENT_ORDER, supportsHookMatch,
 } from '@jbr589/core';
+
+type PiHook = Hook & { match: HookSelector[] };
 
 /** Hook emitted by this target (same pattern as `targetsClaude`/`targetsOpencode`). */
 function targetsPi(h: Hook): boolean {
@@ -143,7 +145,7 @@ function runGuard(payload) {
 /** `pre-tool` -> `tool_call`: the ONLY case of a real block (docs + runner.js, see the
  * file header). `MATCH_TOOLS` filters BEFORE invoking the body (`opencodePlugin` pattern) --
  * an empty `match` == no filter (behaviour shared with Claude Code/opencode). */
-function toolCallHandler(h: Hook): string {
+function toolCallHandler(h: PiHook): string {
   const tools = piMatchTools(h.match);
   const set = tools.map((t) => JSON.stringify(t)).join(', ');
   return `const MATCH_TOOLS = new Set([${set}])
@@ -170,7 +172,7 @@ export default function (pi) {
  * the strongest signal actually consulted is `isError` (result patch, pattern
  * documented in `docs/extensions.md#tool_result`), not a throw (useless: this handler is
  * try/caught into a non-fatal ExtensionError, see runner.js). */
-function toolResultHandler(h: Hook): string {
+function toolResultHandler(h: PiHook): string {
   const tools = piMatchTools(h.match);
   const set = tools.map((t) => JSON.stringify(t)).join(', ');
   return `const MATCH_TOOLS = new Set([${set}])
@@ -224,7 +226,9 @@ function beforeAgentStartHandler(h: Hook): string {
  * these three types (no `cancel` consulted outside the `session_before_*` events) -- NO
  * block possible. The only lever left: `throw`, caught as a non-fatal `ExtensionError`
  * (logged, visible in debug) -- not a silent fail-open, but not a block either.
- * Caveat documented at the top of the file. */
+ * Caveat documented at the top of the file.
+ * The payload DECLARES the harness (`harness: "pi"`): the hook bodies are shared with Claude Code, and a body that records session
+ * facts (`session-start`) must not take a pi session for one (no `artifacts-detect` here; ADR-018 §22.4, C2). */
 function genericHandler(h: Hook, piEvent: string): string {
   const reasonExtra = h.event === 'session-start' || h.event === 'session-end'
     ? ', reason: event?.reason'
@@ -234,6 +238,7 @@ function genericHandler(h: Hook, piEvent: string): string {
     const payload = {
       session_id: ctx?.sessionManager?.getSessionId?.(),
       cwd: ctx?.cwd${reasonExtra},
+      harness: "pi",
     }
     const r = await runGuard(payload)
     if (r.code === 2) throw new Error(r.stderr.trim() || "blocked by guard")
@@ -248,7 +253,7 @@ function genericHandler(h: Hook, piEvent: string): string {
  * subagents are markdown files scanned at run time, whereas a hook carries a distinct
  * .mjs logic per id). "Generated" header pointing to the declaration
  * (`setup/hooks/<id>.toml`, or `<label>:hooks/<id>.toml` for an inherited hook), same pattern as `opencodePlugin`. */
-function piExtension(h: Hook, provenance?: Record<string, string>): EmittedFile {
+function piExtension(h: PiHook, provenance?: Record<string, string>): EmittedFile {
   const header = generatedHeaderFor(provenanceSource(provenance, `hook:${h.id}`, `hooks/${h.id}.toml`), 'slash');
   const piEvent = PI_EVENTS[h.event];
   let body: string;
@@ -266,7 +271,7 @@ function piExtension(h: Hook, provenance?: Record<string, string>): EmittedFile 
 
 /** Deterministic order: grouped by `HOOK_EVENT_ORDER`, then by `id`
  * within each group -- same input -> same output, byte for byte. */
-function sortHooks(hooks: Hook[]): Hook[] {
+function sortHooks(hooks: PiHook[]): PiHook[] {
   return [...hooks].sort((a, b) => {
     const ea = HOOK_EVENT_ORDER.indexOf(a.event);
     const eb = HOOK_EVENT_ORDER.indexOf(b.event);
@@ -283,6 +288,8 @@ function sortHooks(hooks: Hook[]): Hook[] {
  * rendered, its REAL reach depends on the event (documented platform limit, not a
  * rendering gap). */
 export const HOOK_TOKENS: string[] = ['hooks', ...HOOK_EVENT_ORDER.map((ev) => `event:${ev}`)];
+// No hook-only selector has a native mapping here; the CLI warns on the missing tokens.
+const HOOK_CAPABILITIES = new Set(HOOK_TOKENS);
 
 /**
  * Emits the pi hooks (§7.2): the canonical Node body per hook under
@@ -294,7 +301,8 @@ export const HOOK_TOKENS: string[] = ['hooks', ...HOOK_EVENT_ORDER.map((ev) => `
  * without `targets`) in the setup -- NO orphan file.
  */
 export function emitPiHooks(setup: Setup): EmittedFile[] {
-  const hooks = sortHooks((setup.hooks ?? []).filter(targetsPi));
+  const hooks = sortHooks((setup.hooks ?? []).filter(targetsPi)
+    .filter((h) => supportsHookMatch(h, HOOK_CAPABILITIES)));
   if (!hooks.length) return [];
 
   const files: EmittedFile[] = hooks.map((h) => ({

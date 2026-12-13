@@ -4,6 +4,71 @@ All notable changes to `@jbr589/magcc` are documented here. The project follows
 Semantic Versioning; while the version is `0.x`, a breaking change to the
 IR format or to the CLI bumps the minor version and a fix bumps the patch version.
 
+## [0.4.0] - 2026-12-13
+
+### Changed (breaking)
+
+- Hook `match` now has a closed vocabulary: the base selectors `read`, `write`, `edit`,
+  `shell`, `search`, and `web`, plus the hook-only selectors `ask-user`, `enter-worktree`,
+  `invoke-skill`, and `launch-agent`.
+- Native tool names and regular expressions are no longer passed through. They are dropped with a
+  `WARN`. If a supplied filter has no valid selectors left, the hook is skipped. An omitted or
+  empty `match` still means no filter.
+- If an emitter's `capabilities()` does not declare a requested hook-only selector, the hook is
+  skipped on that target and the build emits a `WARN` for the loss.
+- Migration: replace `Bash` with `shell`, `Skill` with `invoke-skill`, `Agent` or `Task` with
+  `launch-agent`, `EnterWorktree` with `enter-worktree`, and `AskUserQuestion` with `ask-user`.
+- API: the core no longer exports `claudeMatcher`. `Hook.match` can be `null` to indicate an
+  invalid filter.
+
+### Security
+
+- The bundled `smol-toml` goes from 1.7.0 to 1.9.1 (GHSA-7w5x-hrqm-74c2, high: denial of service
+  on malformed TOML; GHSA-r4xh-jqrq-34v2, moderate: quadratic-time parse) and the bundled `yaml`
+  from 2.9.0 to 2.9.1. Both are inlined in `magcc.mjs`, so a user's `npm audit` cannot see them.
+- A new `check:deps` script audits a synthetic manifest of the components inlined in the bundle
+  against the npm advisory database (`packages/cli/inlined-deps.mjs`): any advisory of severity
+  `moderate` or higher fails, and a registry error fails too. It runs as a step of the release
+  workflow; `check` stays offline and does not run it.
+- Entity ids can no longer carry a path: an `id` with a path separator, a leading dot or a space
+  was used as-is to build emitted file paths, so a crafted setup could make `build` write, or
+  `check` read, outside the project. Ids are now validated when the setup is parsed (see
+  `### Changed`), and the CLI refuses any emitted path that resolves outside the output folder
+  (`build`, `check` and `build --prune`).
+- The two `git` calls that locate the output folder (`rev-parse`, `ls-files`) no longer honour
+  the target repository's `core.fsmonitor` setting and run with the `GIT_*` environment variables
+  removed and `GIT_CONFIG_NOSYSTEM=1`, so a setup directory cannot make them run a program.
+- opencode hooks on the shell tool: the emitted `pre-tool` wrapper read the tool arguments from
+  the wrong object and returned silently without a `file_path`, so a guard on shell commands
+  never saw the command and never fired. It now reads `output.args` and passes the complete
+  arguments; the `post-tool` wrapper reads `input.args`. A hook that matches `shell` now matches
+  both the `bash` and `shell` tool ids (opencode 2.5.1 maps `bash` to the canonical id `shell`);
+  the name the plugin receives has not been observed on a real run. A blocking hook reports its
+  `message`, else its `reason`, else a default text naming the hook (an empty message no longer
+  produces an empty error).
+- The `block-force-push` example hook is hardened. It inspects only the `git push` segment of a
+  command (the command is cut on `&&`, `||`, `;`, `|`, a lone `&` that is not part of a
+  redirection, and line ends; quotes and line continuations are removed first). It catches
+  `--force`, `--force-with-lease`, grouped short flags containing `f`, and `+refspec` at any
+  position, and it fails closed (exit 2, and a `{ block, message }` verdict) on unreadable JSON or
+  an empty stdin.
+- The pi subagent runtime passes the task to the child `pi` process on stdin instead of as a
+  command-line argument, so a task that starts with `-` can no longer be read as an option.
+
+### Changed
+
+- An entity `id` outside the vocabulary `^[a-z0-9][a-z0-9._-]*$` (agents and bases, commands,
+  hooks, MCP servers, guardrails) is no longer used as-is: the parser emits a `WARN` and falls
+  back to the id derived from the file name. If that one is invalid too, the entity is dropped
+  with a `WARN` by the CLI (the core throws `InvalidEntityIdError`). Core exports: `ENTITY_ID_RE`,
+  `isValidEntityId`, `InvalidEntityIdError`. A setup whose ids are already lowercase kebab-case
+  builds with identical outputs.
+- A command whose capabilities contain `shell` now gets a `WARN` on the Claude Code target, one
+  per command: the capability is emitted as the pre-approved tool `Bash`, which allows every shell
+  command while the command runs. Outputs are unchanged.
+- A pi subagent task that is empty or blank is refused with an explicit error before `pi` is
+  started.
+
 ## [0.3.0] - 2026-12-10
 
 ### Added

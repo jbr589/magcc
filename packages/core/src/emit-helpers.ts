@@ -5,7 +5,7 @@
 // driver), tables +
 // helpers translating neutral capabilities/events → per-target vocabulary
 // (`CLAUDE_TOOLS`, `OPENCODE_TOOLS`, `claudeToolsForCapabilities`, `HOOK_EVENT_ORDER`,
-// `CLAUDE_EVENTS`, `OPENCODE_EVENTS`, `claudeMatcher`, `opencodeMatchTools`),
+// `CLAUDE_EVENTS`, `OPENCODE_EVENTS`, `opencodeMatchTools`),
 // `renderGuardrailsBody` and the agent views for emission (`isReadOnly`,
 // `effectiveCapabilities`, `opencodePermission`). Only TYPES are imported
 // (`./ir-types`): ZERO runtime imports (no `yaml`/`smol-toml`), no I/O.
@@ -136,9 +136,13 @@ export const CLAUDE_TOOLS: Record<BaseCapability, string[]> = {
   shell: ['Bash'], search: ['Grep', 'Glob'], web: ['WebFetch', 'WebSearch'],
 };
 
+// `shell` maps to BOTH ids: opencode 2.5.1 maps its `bash` tool to the canonical id `shell`
+// (binary: `new Map([["bash","shell"],…])`), so a hook match must accept either spelling. The name
+// the plugin really receives in `input.tool` has NOT been observed on a real run. Only
+// `opencodeMatchTools` (hook matching) reads this table; no agent tool list is derived from it.
 export const OPENCODE_TOOLS: Record<BaseCapability, string[]> = {
   read: ['read'], write: ['write'], edit: ['edit'],
-  shell: ['bash'], search: ['grep', 'glob'], web: ['webfetch', 'websearch'],
+  shell: ['bash', 'shell'], search: ['grep', 'glob'], web: ['webfetch', 'websearch'],
 };
 
 /**
@@ -185,21 +189,6 @@ export const OPENCODE_EVENTS: Record<HookEvent, string | null> = {
   'stop': null,
   'session-end': null,
 };
-
-/**
- * Translates neutral `match` selectors into a Claude Code `matcher` (tool regex).
- * E.g. ["write","edit"] → "Edit|Write". Dedupe + alphabetical sort = deterministic. A
- * selector that is already a tool name (unknown to the capability vocabulary) passes as is.
- */
-export function claudeMatcher(match: string[]): string {
-  const tools = new Set<string>();
-  for (const sel of match) {
-    const mapped = CLAUDE_TOOLS[sel as BaseCapability];
-    if (mapped) mapped.forEach((t) => tools.add(t));
-    else tools.add(sel);
-  }
-  return [...tools].sort().join('|');
-}
 
 /** Neutral `match` selectors → opencode tool names (dedupe + sort). */
 export function opencodeMatchTools(match: string[]): string[] {

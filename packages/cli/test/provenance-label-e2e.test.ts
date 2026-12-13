@@ -231,17 +231,21 @@ const NO_LABEL: Record<string, string> = {
     '',
     'import { evaluate } from "../hooks/guard.mjs"',
     '',
-    'const MATCH_TOOLS = new Set(["bash"])',
+    'const MATCH_TOOLS = new Set(["bash", "shell"])',
     '',
     'export const GuardPlugin = async ({ $ }) => {',
     '  return {',
     '    "tool.execute.before": async (input, output) => {',
     '      if (MATCH_TOOLS.size && !MATCH_TOOLS.has(input.tool)) return',
-    '      const filePath = output?.args?.file_path || output?.args?.filePath',
-    '      if (!filePath) return',
-    '      const payload = { tool_input: { file_path: filePath }, session_id: input.sessionID }',
+    '      const args = output?.args ?? {}',
+    '      const filePath = args.file_path || args.filePath',
+    '      const payload = {',
+    '        tool_input: filePath ? { ...args, file_path: filePath } : { ...args },',
+    '        tool_name: input.tool,',
+    '        session_id: input.sessionID,',
+    '      }',
     '      const v = evaluate(payload)',
-    '      if (v.block) throw new Error(v.message)',
+    '      if (v.block) throw new Error(v.message || v.reason || "blocked by hook guard")',
     '    },',
     '  }',
     '}',
@@ -444,8 +448,8 @@ const NO_LABEL: Record<string, string> = {
 
 /** The pi subagent runtime is a large static file: pinned by its length and digest. */
 const PI_RUNTIME_PATH = '.pi/extensions/magcc-subagents/index.ts';
-const PI_RUNTIME_LENGTH = 13712;
-const PI_RUNTIME_SHA256 = 'ef322897b0b526eaab7db3c3987c6e14564a9b78d5ff39e9c00074ca762b06a4';
+const PI_RUNTIME_LENGTH = 14870;
+const PI_RUNTIME_SHA256 = 'c63d4b3b64588da1a62260a19791a74b92da6b2d8daba29ffc563687d6d05952';
 
 /** The exact paths of the reference tree, runtime included. */
 const NO_LABEL_PATHS = [...Object.keys(NO_LABEL), PI_RUNTIME_PATH].sort();

@@ -151,8 +151,30 @@ one, or a label without `extends`, is a `WARN` and the headers keep their defaul
 mode, a project that declares no label and inherits at least one entry gets one `WARN` that counts the inherited entries. Without
 the key, the output does not change at all. See `docs/IR-SPEC.md` (section 11bis.11).
 
-**The layering semantics and the provenance label are experimental in 0.3.x and may change in a
+**The layering semantics and the provenance label are experimental in 0.4.x and may change in a
 later minor release.**
+
+## Upgrading from 0.3.x
+
+0.4.0 is a breaking release because the `match` filter of a hook now has a closed vocabulary.
+What you can see:
+
+| In your project | 0.3.x | 0.4.0 |
+| --- | --- | --- |
+| A hook `match` with a native tool name (`Bash`, `Skill`, ...) or a regular expression | passed through to the target | dropped with a `WARN`; the hook is skipped if no valid selector is left |
+| A hook `match` with a valid selector (`read`, `write`, `edit`, `shell`, `search`, `web`, `ask-user`, `enter-worktree`, `invoke-skill`, `launch-agent`) | accepted | accepted; a hook-only selector that a target does not declare skips the hook on that target, with a `WARN` |
+| An omitted or empty `match` | no filter | no filter |
+| An entity `id` outside `^[a-z0-9][a-z0-9._-]*$` | used as-is | `WARN` and fallback to the id derived from the file name; if that one is invalid too, the entity is dropped |
+| Ids that are already lowercase kebab-case | n/a | **identical outputs** |
+| A command with the `shell` capability, on Claude Code | nothing | one `WARN` per command (it is emitted as the pre-approved tool `Bash`); outputs unchanged |
+| A hook that matches `shell`, on opencode | the hook never saw the command | fires on the shell tool, with the command |
+| A pi subagent task | passed as a command-line argument | passed on stdin; an empty or blank task is refused before `pi` starts |
+
+If a hook stops firing, or is skipped with a `WARN`, replace the filter in its `match` with the
+selectors above: `Bash` becomes `shell`, `Skill` becomes `invoke-skill`, `Agent` or `Task` becomes
+`launch-agent`, `EnterWorktree` becomes `enter-worktree`, and `AskUserQuestion` becomes `ask-user`.
+If a `WARN` reports an invalid `id`, rename the entity to lowercase letters, digits, `.`, `_` and
+`-`, starting with a letter or a digit. The loss matrix is unchanged.
 
 ## Upgrading from 0.2.x
 
@@ -273,6 +295,10 @@ drifts: `bun test packages/cli/test/readme-loss-matrix.test.ts` (print the expec
 | `event:post-tool` | Hook event `post-tool` | yes | yes | yes |
 | `event:stop` | Hook event `stop` | yes | **no** | yes |
 | `event:session-end` | Hook event `session-end` | yes | **no** | yes |
+| `hook:match:ask-user` | Hook selector `ask-user` | yes | **no** | **no** |
+| `hook:match:enter-worktree` | Hook selector `enter-worktree` | yes | **no** | **no** |
+| `hook:match:invoke-skill` | Hook selector `invoke-skill` | yes | **no** | **no** |
+| `hook:match:launch-agent` | Hook selector `launch-agent` | yes | **no** | **no** |
 | `memory:guardrails` | Always-loaded guardrails | yes | yes | yes |
 | `option:packages` | Emission option `packages` (extension packages) | **no** | **no** | yes |
 | `provenance-label` | Provenance label in the header of inherited entries | yes | yes | yes |

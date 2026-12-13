@@ -17,15 +17,15 @@
 
 import { readdirSync, readFileSync, writeFileSync, mkdirSync, existsSync, rmSync, statSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
-import { join, dirname, resolve, relative, basename, extname } from 'node:path';
-import { parse as parseToml } from 'smol-toml';
+import { join, dirname, resolve, relative, basename, extname, isAbsolute, sep } from 'node:path';
+import { parse as parseToml, stringify as stringifyToml } from 'smol-toml';
 import {
   parseAgent, parseCommand, parsePolicy, parseHook, parseMcp, parsePipeline,
   parseGuardrail, parseMemory, resolveMemoryKnowledge,
   resolveSetupInheritance, composeSetups, validatePipeline, emitPipelineDriver,
-  setupFeatureDemands, isRecognizedPipelineCondition,
+  setupFeatureDemands, supportsHookMatch, isRecognizedPipelineCondition,
   projectDependencyGraph, dependencyTargetGaps,
-  orphanCandidates, gitattributesContents, GITATTRIBUTES_PATH,
+  orphanCandidates, gitattributesContents, GITATTRIBUTES_PATH, InvalidEntityIdError,
   guardrailSymbolCandidates, readOnlyIntentGap, parseEntryRefs, parseBaseLabel,
   type Setup, type SetupRaw, type Agent, type Command, type Hook, type HookLib, type McpServer,
   type Pipeline, type Memory, type ModelPolicy, type Emitter, type EmitterOptions, type EmittedFile,
@@ -81,20 +81,42 @@ function readSource(path: string): string {
   return readFileSync(path, 'utf8').replace(/\r\n/g, '\n');
 }
 
+/**
+ * Parses every `<dir>/*<ext>` source with `build(file, fallbackId)` (`fallbackId` = file name
+ * without the extension). A source whose id is outside the id vocabulary AND whose file name is
+ * no valid id either makes the pure parser throw `InvalidEntityIdError`: this loader catches
+ * THAT error only (anything else stays fatal), warns and DROPS the entity. Nothing derived from
+ * the id (an `impl/<id>.mjs` read, an emitted path) happens before the id is validated.
+ */
+function loadEntities<T extends { id: string }>(
+  dir: string,
+  ext: string,
+  build: (file: string, fallbackId: string) => T,
+): T[] {
+  const files = readdirSync(dir).filter((f) => f.endsWith(ext));
+  const items: T[] = [];
+  const kept: string[] = [];
+  for (const f of files) {
+    try {
+      items.push(build(f, f.slice(0, -ext.length)));
+      kept.push(f);
+    } catch (e) {
+      if (!(e instanceof InvalidEntityIdError)) throw e;
+      console.warn(`WARN: ${e.message} → entity dropped (explicit loss, P2).`);
+    }
+  }
+  assertUniqueIds(items, kept, dir);
+  return items;
+}
+
 function loadAgents(dir: string): Agent[] {
   if (!existsSync(dir)) return [];
-  const files = readdirSync(dir).filter((f) => f.endsWith('.md'));
-  const items = files.map((f) => parseAgent(readSource(join(dir, f)), f.replace(/\.md$/, '')));
-  assertUniqueIds(items, files, dir);
-  return items;
+  return loadEntities(dir, '.md', (f, id) => parseAgent(readSource(join(dir, f)), id));
 }
 
 function loadCommands(dir: string): Command[] {
   if (!existsSync(dir)) return [];
-  const files = readdirSync(dir).filter((f) => f.endsWith('.md'));
-  const items = files.map((f) => parseCommand(readSource(join(dir, f)), f.replace(/\.md$/, '')));
-  assertUniqueIds(items, files, dir);
-  return items;
+  return loadEntities(dir, '.md', (f, id) => parseCommand(readSource(join(dir, f)), id));
 }
 
 /**
@@ -104,27 +126,43 @@ function loadCommands(dir: string): Command[] {
  * without a body no longer blocks anything, and the opencode plugin crashes on import; we
  * report it instead of silently losing it).
  */
-function loadHooks(dir: string): Hook[] {
+function loadHooks(dir: string, legacyVendor: boolean): Hook[] {
   if (!existsSync(dir)) return [];
-  const files = readdirSync(dir).filter((f) => f.endsWith('.toml'));
-  const items = files.map((f) => {
-    const hook = parseHook(readSource(join(dir, f)), f.replace(/\.toml$/, ''));
-    const implPath = join(dir, 'impl', `${hook.id}.mjs`);
+  return loadEntities(dir, '.toml', (f, fallbackId) => {
+    let source = readSource(join(dir, f));
+    // The pinned base predates the closed match vocabulary. Migrate just its two adopted
+    // declarations until the upstream base uses neutral selectors; keep the vendor tree intact.
+    const legacy = legacyVendor ? VENDOR_HOOK_MATCH.get(f) : undefined;
+    if (legacy) {
+      const declaration = parseToml(source);
+      if (Array.isArray(declaration.match) && declaration.match.includes(legacy[0])) {
+        declaration.match = declaration.match.map((selector) => selector === legacy[0] ? legacy[1] : selector);
+        console.warn(`WARN: vendored hook "${f}": legacy match "${legacy[0]}" → "${legacy[1]}".`);
+        source = stringifyToml(declaration);
+      }
+    }
+    // The parsed hook id is validated first, so it is safe to build the `impl/` path from.
+    const hook = parseHook(source, fallbackId, KNOWN_EMITTER_IDS);
+    const { id: hookId } = hook;
+    const implPath = join(dir, 'impl', `${hookId}.mjs`);
     if (existsSync(implPath)) {
       hook.impl = readSource(implPath);
     } else {
       hook.impl = '';
       console.warn(
-        `WARN: hook "${hook.id}": body not found (impl/${hook.id}.mjs) → hook emitted ` +
+        `WARN: hook "${hookId}": body not found (impl/${hookId}.mjs) → hook emitted ` +
         `with an EMPTY body (no gate logic; broken import on the opencode plugin side). ` +
         `Check the impl file name.`,
       );
     }
     return hook;
   });
-  assertUniqueIds(items, files, dir);
-  return items;
 }
+
+const VENDOR_HOOK_MATCH = new Map([
+  ['agent-budget-guard.toml', ['Agent', 'launch-agent']],
+  ['plan-skill-detect.toml', ['Skill', 'invoke-skill']],
+]);
 
 /**
  * Loads the shared Node libraries `setup/hooks/impl/lib/*.mjs` (sourced by several hooks).
@@ -141,10 +179,7 @@ function loadHookLibs(dir: string): HookLib[] {
 /** Loads the MCP servers: each `mcp/<id>.toml` (neutral declaration §8.2). */
 function loadMcp(dir: string): McpServer[] {
   if (!existsSync(dir)) return [];
-  const files = readdirSync(dir).filter((f) => f.endsWith('.toml'));
-  const items = files.map((f) => parseMcp(readSource(join(dir, f)), f.replace(/\.toml$/, '')));
-  assertUniqueIds(items, files, dir);
-  return items;
+  return loadEntities(dir, '.toml', (f, id) => parseMcp(readSource(join(dir, f)), id));
 }
 
 /** Loads the pipelines: each `pipeline/<id>.toml` (neutral source, PIPELINE-IR §8). */
@@ -166,12 +201,11 @@ function loadPipelines(dir: string): Pipeline[] {
 function loadMemory(dir: string): Memory | undefined {
   if (!existsSync(dir)) return undefined;
   const guardrailsDir = join(dir, 'guardrails');
-  const files = existsSync(guardrailsDir)
-    ? readdirSync(guardrailsDir).filter((f) => f.endsWith('.md'))
+  const guardrails = existsSync(guardrailsDir)
+    ? loadEntities(guardrailsDir, '.md', (f, id) => parseGuardrail(readSource(join(guardrailsDir, f)), id))
     : [];
-  const guardrails = files.map((f) =>
-    parseGuardrail(readSource(join(guardrailsDir, f)), f.replace(/\.md$/, '')));
-  assertUniqueIds(guardrails, files, guardrailsDir);
+  // The knowledge server's file-derived id is the constant "knowledge" (always valid): a declared
+  // `id` outside the vocabulary falls back to it with a WARN, so `parseMcp` cannot throw here.
   const knowledgePath = join(dir, 'knowledge.toml');
   const knowledge = existsSync(knowledgePath)
     ? parseMcp(readSource(knowledgePath), 'knowledge')
@@ -197,7 +231,7 @@ function loadMemory(dir: string): Memory | undefined {
  * for the overlay of the composed pipeline (never for the non-composed case, where that same
  * directory IS the single setup and `model-policy.toml` stays required).
  */
-function loadSetupRaw(SETUP: string, opts: { policyOptional?: boolean } = {}): SetupRaw {
+function loadSetupRaw(SETUP: string, opts: { policyOptional?: boolean; legacyVendor?: boolean } = {}): SetupRaw {
   const policyPath = join(SETUP, 'model-policy.toml');
   const policy: ModelPolicy = (!opts.policyOptional || existsSync(policyPath))
     ? parsePolicy(readSource(policyPath)) // missing + not optional → ENOENT (current behaviour)
@@ -208,7 +242,7 @@ function loadSetupRaw(SETUP: string, opts: { policyOptional?: boolean } = {}): S
     .sort((a, b) => a.id.localeCompare(b.id));
   const commands = loadCommands(join(SETUP, 'commands'))
     .sort((a, b) => a.id.localeCompare(b.id));
-  const hooks = loadHooks(join(SETUP, 'hooks'))
+  const hooks = loadHooks(join(SETUP, 'hooks'), opts.legacyVendor ?? false)
     .sort((a, b) => a.id.localeCompare(b.id));
   const hookLibs = loadHookLibs(join(SETUP, 'hooks'))
     .sort((a, b) => a.name.localeCompare(b.name));
@@ -562,7 +596,9 @@ export function resolveProjectSetup(dir: string): {
   let raw: SetupRaw;
   let ownGuardrails: Guardrail[];
   if (manifest?.extendsDir) {
-    const rawBase = loadSetupRaw(manifest.extendsDir);
+    const rawBase = loadSetupRaw(manifest.extendsDir, {
+      legacyVendor: manifest.extendsDir === resolve(dir, 'vendor/jbr-orchestrator/setup'),
+    });
     const rawOverlay = loadSetupRaw(overlayDir, { policyOptional: true });
     ownGuardrails = rawOverlay.memory?.guardrails ?? [];
     // Layering mode (IR-SPEC §11bis.10): only when `[setup] exclude` or `overrides` is present AND valid.
@@ -846,7 +882,7 @@ function emitPipelines(setup: Setup): EmittedFile[] {
  * `assertUniqueIds`; this guard covers the residual collisions (cross-kind, emitter bug)
  * right before write/diff.
  */
-function assertNoPathCollisions(files: EmittedFile[]): void {
+export function assertNoPathCollisions(files: EmittedFile[]): void {
   const seen = new Map<string, string>(); // path → content already seen
   for (const f of files) {
     const prev = seen.get(f.path);
@@ -882,7 +918,12 @@ function emitAll(
   emitters: Emitter[],
   options: ReadonlyMap<string, EmitterOptions> = new Map(),
 ): EmittedFile[] {
-  const files = [...emitters.flatMap((e) => e.emit(setup, options.get(e.id()))), ...emitPipelines(setup)];
+  const files = emitters.flatMap((emitter) => {
+    const capabilities = emitter.capabilities();
+    const hooks = setup.hooks?.filter((hook) => supportsHookMatch(hook, capabilities));
+    return emitter.emit({ ...setup, hooks }, options.get(emitter.id()));
+  });
+  files.push(...emitPipelines(setup));
   assertNoPathCollisions(files);
   const attrs = gitattributesContents(files.map((f) => f.path));
   if (attrs) files.push({ path: GITATTRIBUTES_PATH, contents: attrs });
@@ -897,6 +938,25 @@ export interface BuildResult {
   files: EmittedFile[];
   /** Composed base (`[setup] extends`), if the project composes one. */
   extendsDir?: string;
+}
+
+/**
+ * Output-path guard (defence in depth behind the id validation at parse time): resolves
+ * `relPath` against `outBase` and throws if the result lies outside `outBase` (an absolute
+ * `relPath`, or a first segment `..` once resolved). Used for every disk access derived from an
+ * emitted path: the write of `build`, the read of `check`, the `rm` of `--prune`. On `--prune`
+ * the guard is unreachable in practice (`git ls-files` run from `outBase` never returns a `..`
+ * path); it stays as a last barrier. Symbolic links are deliberately not followed (a `.claude/`
+ * linked elsewhere is a legitimate user layout).
+ */
+export function resolveOutputPath(outBase: string, relPath: string): string {
+  const base = resolve(outBase);
+  const abs = resolve(base, relPath);
+  const rel = relative(base, abs);
+  if (isAbsolute(relPath) || isAbsolute(rel) || rel === '..' || rel.startsWith(`..${sep}`)) {
+    throw new Error(`output path "${relPath}" resolves outside the output folder "${outBase}" — refusing to access it.`);
+  }
+  return abs;
 }
 
 /** `build` options: `prune` and `dryRun`, both `false` by default (bit-for-bit identical
@@ -927,7 +987,7 @@ export function runBuild(dir: string, opts: BuildOptions = {}): BuildResult {
   warnGuardrailSymbolGaps(dir, ownGuardrails, guardrailExtensions);
   const files = emitAll(setup, emitters, emitOptions);
   for (const f of files) {
-    const abs = join(outBase, f.path);
+    const abs = resolveOutputPath(outBase, f.path);
     mkdirSync(dirname(abs), { recursive: true });
     writeFileSync(abs, f.contents);
   }
@@ -942,7 +1002,7 @@ export function runBuild(dir: string, opts: BuildOptions = {}): BuildResult {
       console.log(`build --prune --dry-run: ${orphans.length} orphan output(s) (nothing removed):`);
       for (const p of orphans) console.log(`  · ${p}`);
     } else {
-      for (const p of orphans) rmSync(join(outBase, p), { force: true });
+      for (const p of orphans) rmSync(resolveOutputPath(outBase, p), { force: true });
       console.log(`build --prune: ${orphans.length} orphan output(s) removed:`);
       for (const p of orphans) console.log(`  · ${p}`);
     }
@@ -985,20 +1045,41 @@ export function checkProjectDrift(dir: string): ProjectDriftResult {
   const files = emitAll(setup, emitters, emitOptions);
   const drift: string[] = [];
   for (const f of files) {
-    const abs = join(outBase, f.path);
+    const abs = resolveOutputPath(outBase, f.path);
     const cur = existsSync(abs) ? readFileSync(abs, 'utf8') : null;
     if (cur !== f.contents) drift.push(f.path);
   }
   return { setup, emitters, outBase, files, drift, keep, ownGuardrails, guardrailExtensions };
 }
 
+/**
+ * Git neutralisation for the orphan detection below: the output folder may come from someone
+ * else, and its repository configuration must not run code, nor the caller's `GIT_*` environment
+ * redirect the listing to another repository.
+ *  - `-c core.fsmonitor=false` (see `ORPHAN_GIT_ARGS`): a `core.fsmonitor` program set in the
+ *    target repository is executed by `git ls-files`; a `-c` option outranks every config file.
+ *  - the environment is that of the process WITHOUT any `GIT_*` variable (an inherited `GIT_DIR`
+ *    would make `ls-files` list another repository's index, and `--prune` would then delete
+ *    paths under `outBase` that belong to it), plus `GIT_CONFIG_NOSYSTEM=1` (no system config).
+ * The other config keys that can run a program are not reached by these two commands (checked
+ * against the git documentation): `core.hooksPath` only locates hooks of commands that run them
+ * (`commit`, `push`, …; neither `rev-parse` nor `ls-files` does); `core.sshCommand` only applies
+ * to network transports; `core.pager` only applies to paginated output, and stdout is a pipe
+ * here, never a terminal.
+ */
+const ORPHAN_GIT_ARGS = ['-c', 'core.fsmonitor=false'] as const;
+
 /** Common `execFileSync` options for the git calls of the orphan detection below — same
  * pattern as `gitOpts` in `./build-stamp.ts` (not exported from there, redefined locally rather
  * than coupled to a module whose boundary is "provenance stamp", not "generic git"). */
 function orphanGitOpts(cwd: string) {
+  const env: NodeJS.ProcessEnv = {};
+  for (const [k, v] of Object.entries(process.env)) if (!k.startsWith('GIT_')) env[k] = v;
+  env.GIT_CONFIG_NOSYSTEM = '1';
   return {
     encoding: 'utf8' as const,
     cwd,
+    env,
     stdio: ['ignore', 'pipe', 'ignore'] as ['ignore', 'pipe', 'ignore'],
   };
 }
@@ -1036,13 +1117,13 @@ export function findOrphanOutputs(
   const reason = `output "${outBase}" outside a git repository — orphan output detection unavailable`;
   if (!existsSync(outBase)) return { orphans: [], reason };
   try {
-    execFileSync('git', ['rev-parse', '--is-inside-work-tree'], orphanGitOpts(outBase));
+    execFileSync('git', [...ORPHAN_GIT_ARGS, 'rev-parse', '--is-inside-work-tree'], orphanGitOpts(outBase));
   } catch {
     return { orphans: [], reason };
   }
   let raw: string;
   try {
-    raw = execFileSync('git', ['ls-files'], orphanGitOpts(outBase));
+    raw = execFileSync('git', [...ORPHAN_GIT_ARGS, 'ls-files'], orphanGitOpts(outBase));
   } catch {
     return { orphans: [], reason };
   }

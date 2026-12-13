@@ -101,6 +101,11 @@ export interface Command {
 export type HookEvent =
   'session-start' | 'prompt-submit' | 'pre-tool' | 'post-tool' | 'stop' | 'session-end';
 
+/** Selectors exclusive to hooks: they do not grant agent tool permissions. */
+export const HOOK_ONLY_SELECTORS = ['ask-user', 'launch-agent', 'invoke-skill', 'enter-worktree'] as const;
+export type HookOnlySelector = (typeof HOOK_ONLY_SELECTORS)[number];
+export type HookSelector = BaseCapability | HookOnlySelector;
+
 /**
  * Neutral defensive hook (§7). The declaration (`hooks/<id>.toml`) is neutral;
  * the LOGIC lives once, in Node (`hooks/impl/<id>.mjs`), loaded by the CLI into
@@ -111,8 +116,8 @@ export interface Hook {
   id: string;
   description: string;
   event: HookEvent;
-  /** Neutral selectors expressed as capabilities/tools (e.g. ["write","edit"]). */
-  match: string[];
+  /** [] means unfiltered; null means the declared filter was invalid and the hook must be skipped. */
+  match: HookSelector[] | null;
   /** Blocking contract (V1: "block-on-exit-2" — exit 2 blocks, stderr is surfaced). */
   contract: string;
   /** Canonical JS/Node content (`.mjs`), filled in by the CLI (not a path). */
@@ -260,12 +265,59 @@ export interface Emitter {
 /** Neutral base tools (§6.1), in canonical order. */
 export const BASE_CAPABILITIES: BaseCapability[] = ['read', 'write', 'edit', 'shell', 'search', 'web'];
 export const BASE_CAP_SET = new Set<string>(BASE_CAPABILITIES);
+export const HOOK_SELECTORS: readonly HookSelector[] = [...BASE_CAPABILITIES, ...HOOK_ONLY_SELECTORS];
+const HOOK_SELECTOR_SET = new Set<string>(HOOK_SELECTORS);
+const HOOK_ONLY_SELECTOR_SET = new Set<string>(HOOK_ONLY_SELECTORS);
+
+export function isHookSelector(value: unknown): value is HookSelector {
+  return typeof value === 'string' && HOOK_SELECTOR_SET.has(value);
+}
+
+export function isHookOnlySelector(value: HookSelector): value is HookOnlySelector {
+  return HOOK_ONLY_SELECTOR_SET.has(value);
+}
+
 /** The `mcp:<id>` form (§6.1): the capability = access to the tools of a declared MCP server. */
 export const MCP_CAP_RE = /^mcp:([A-Za-z0-9_-]+)$/;
 
 /** True if the capability belongs to the vocabulary: a base tool OR the `mcp:<id>` form (§6.1). */
 export function isValidCapability(v: string): v is Capability {
   return BASE_CAP_SET.has(v) || MCP_CAP_RE.test(v);
+}
+
+/**
+ * Vocabulary of entity ids (agents, bases, commands, hooks, MCP servers, guardrails): lowercase
+ * letters, digits, ".", "_", "-", first character a letter or digit. An id ends up in emitted file
+ * paths, in a shell command line and in a JavaScript identifier, so it must never carry a path
+ * separator, a leading dot or a space.
+ */
+export const ENTITY_ID_RE = /^[a-z0-9][a-z0-9._-]*$/;
+
+/** True only for a STRING inside the entity-id vocabulary (a YAML number is never coerced). */
+export function isValidEntityId(id: unknown): id is string {
+  return typeof id === 'string' && ENTITY_ID_RE.test(id);
+}
+
+/**
+ * Thrown by a `parse*` when neither the declared `id` nor the file-derived fallback id is valid:
+ * the pure parser never returns an entity whose id is outside the vocabulary. The CLI catches it
+ * (this class only), warns and drops the entity.
+ */
+export class InvalidEntityIdError extends Error {
+  readonly kind: string;
+  readonly declared: unknown;
+  readonly fallback: string;
+  constructor(kind: string, declared: unknown, fallback: string) {
+    super(
+      `${kind} "${fallback}": no valid id (declared: ${declared === undefined || declared === null ? 'none' : JSON.stringify(declared)}, ` +
+      `file-derived: ${JSON.stringify(fallback)}); ids use lowercase letters, digits, ".", "_", "-" ` +
+      `with a letter or digit first.`,
+    );
+    this.name = 'InvalidEntityIdError';
+    this.kind = kind;
+    this.declared = declared;
+    this.fallback = fallback;
+  }
 }
 
 /** True if the tier belongs to the closed vocabulary (§5). */

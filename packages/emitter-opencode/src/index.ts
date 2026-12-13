@@ -12,9 +12,9 @@
 
 import {
   type Emitter, type Setup, type EmittedFile, type Command, type Hook, type HookLib,
-  type McpServer, type HookEvent, type Memory,
+  type McpServer, type HookEvent, type HookSelector, type Memory,
   resolveModel, opencodePermission, generatedHeaderFor, provenanceSource, guardrailsSource, yamlString,
-  OPENCODE_EVENTS, opencodeMatchTools, renderGuardrailsBody,
+  OPENCODE_EVENTS, opencodeMatchTools, supportsHookMatch, renderGuardrailsBody,
   translateCommandBody,
 } from '@jbr589/core';
 
@@ -71,13 +71,19 @@ function opencodeCommand(setup: Setup, c: Command): EmittedFile {
 
 // ─── Hooks (§7.2): one canonical Node body (.mjs), thin JS wrappers ───
 
-/** PascalCase of a kebab/snake id, used to name the plugin export. */
+/**
+ * PascalCase of an id, used to name the plugin export. Any character outside
+ * `[A-Za-z0-9]` is a separator (so `-`, `_`, `.` all work) and a leading digit is
+ * prefixed with `_`: the result is a valid JavaScript identifier for every accepted id.
+ * Kebab and snake ids keep their historical name (`guard-write` → `GuardWritePlugin`).
+ */
 function pluginExportName(id: string): string {
-  return id
-    .split(/[-_]/)
+  const name = id
+    .split(/[^A-Za-z0-9]+/)
     .filter(Boolean)
     .map((s) => s[0].toUpperCase() + s.slice(1))
     .join('') + 'Plugin';
+  return /^[0-9]/.test(name) ? `_${name}` : name;
 }
 
 /**
@@ -109,15 +115,18 @@ const OPENCODE_BUS_EVENT_TYPE: Partial<Record<HookEvent, string>> = {
  * PROCESS (no bash shell-out), under a path owned by opencode
  * (`.opencode/hooks/<id>.mjs` — no cross-target coupling to `.claude/hooks/`).
  * Three shapes depending on the event:
- *   - tool (pre/post-tool): filters the matched tools, then requires `file_path`
- *     (silent if absent — no file to check against the scope);
+ *   - tool (pre/post-tool): filters the matched tools, then hands the body the FULL
+ *     tool arguments as `tool_input` (read from `output.args` before the call, from
+ *     `input.args` after it — the plugin types of opencode), plus `file_path` when the
+ *     tool names one (`file_path` or `filePath`); never silent for lack of a file;
  *   - generic bus (`event`, e.g. session-start): filters on `event.type` so that
  *     it only reacts to the requested neutral event, not to the whole bus;
  *   - named hook (e.g. `chat.message`): already scoped by opencode, no type or
  *     `file_path` filter required.
- * `verdict.block` → `throw new Error` (same exit-2 contract as the former bash bridge).
+ * `verdict.block` → `throw new Error` (same exit-2 contract as the former bash bridge),
+ * with `message`, else `reason`, else a default text naming the hook.
  */
-function opencodePlugin(h: Hook, provenance?: Record<string, string>): EmittedFile {
+function opencodePlugin(h: Hook & { match: HookSelector[] }, provenance?: Record<string, string>): EmittedFile {
   // Non-null: opencodeConfig filters out unsupported events (stop) upstream.
   const event = OPENCODE_EVENTS[h.event]!;
   const exportName = pluginExportName(h.id);
@@ -125,10 +134,16 @@ function opencodePlugin(h: Hook, provenance?: Record<string, string>): EmittedFi
   const isTool = h.event === 'pre-tool' || h.event === 'post-tool';
   const busType = OPENCODE_BUS_EVENT_TYPE[h.event];
 
+  // Readable rejection: the body's `message`, else its `reason`, else a default naming the hook.
+  const blockLine = `if (v.block) throw new Error(v.message || v.reason || ${JSON.stringify(`blocked by hook ${h.id}`)})`;
+
   let body: string;
   if (isTool) {
     const tools = opencodeMatchTools(h.match);
     const set = tools.map((t) => JSON.stringify(t)).join(', ');
+    // opencode types: `tool.execute.before` → arguments in `output.args`;
+    // `tool.execute.after` → arguments in `input.args`.
+    const argsSource = h.event === 'pre-tool' ? 'output?.args' : 'input?.args';
     body =
 `const MATCH_TOOLS = new Set([${set}])
 
@@ -136,11 +151,15 @@ export const ${exportName} = async ({ $ }) => {
   return {
     "${event}": async (input, output) => {
       if (MATCH_TOOLS.size && !MATCH_TOOLS.has(input.tool)) return
-      const filePath = output?.args?.file_path || output?.args?.filePath
-      if (!filePath) return
-      const payload = { tool_input: { file_path: filePath }, session_id: input.sessionID }
+      const args = ${argsSource} ?? {}
+      const filePath = args.file_path || args.filePath
+      const payload = {
+        tool_input: filePath ? { ...args, file_path: filePath } : { ...args },
+        tool_name: input.tool,
+        session_id: input.sessionID,
+      }
       const v = evaluate(payload)
-      if (v.block) throw new Error(v.message)
+      ${blockLine}
     },
   }
 }
@@ -152,7 +171,7 @@ export const ${exportName} = async ({ $ }) => {
     "${event}": async ({ event }) => {
       if (event?.type !== ${JSON.stringify(busType)}) return
       const v = evaluate(event)
-      if (v.block) throw new Error(v.message)
+      ${blockLine}
     },
   }
 }
@@ -164,7 +183,7 @@ export const ${exportName} = async ({ $ }) => {
     "${event}": async (input) => {
       const payload = input ?? {}
       const v = evaluate(payload)
-      if (v.block) throw new Error(v.message)
+      ${blockLine}
     },
   }
 }
@@ -247,9 +266,11 @@ function opencodeConfig(
   // WARN+skip: opencode cannot express every neutral event — an event mapped to
   // `null` (e.g. `stop`, §7.1 "—") is DROPPED here instead of firing on every
   // bus event. The matching WARN is emitted by the CLI's capabilities() diff.
-  const sortedHooks = [...hooks]
+  const capabilities = opencodeEmitter.capabilities();
+  const sortedHooks = hooks
     .filter(targetsOpencode)
     .filter((h) => OPENCODE_EVENTS[h.event] !== null)
+    .filter((h) => supportsHookMatch(h, capabilities))
     .sort((a, b) => a.id.localeCompare(b.id));
   const sortedMcp = [...mcp].sort((a, b) => a.id.localeCompare(b.id));
   const files: EmittedFile[] = [];
@@ -281,6 +302,7 @@ export const opencodeEmitter: Emitter = {
   //   · `event:stop`        → unsupported (§7.1 "—") → WARN+skip;
   //   · `event:session-end` → unsupported (§7.1 "—"), no opencode bus equivalent
   //                           → WARN+skip (same treatment as `event:stop`);
+  //   · `hook:match:*`      → no hook-only selectors mapped → WARN+skip;
   //   · `agent:mcp-binding` → `Agent.mcp` not consumed → WARN;
   //   · `effort`            → no neutral effort field on the opencode side (unknown
   //                           keys go out as provider-specific model options) → WARN.
