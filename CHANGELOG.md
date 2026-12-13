@@ -38,14 +38,28 @@ IR format or to the CLI bumps the minor version and a fix bumps the patch versio
 - The two `git` calls that locate the output folder (`rev-parse`, `ls-files`) no longer honour
   the target repository's `core.fsmonitor` setting and run with the `GIT_*` environment variables
   removed and `GIT_CONFIG_NOSYSTEM=1`, so a setup directory cannot make them run a program.
-- opencode hooks on the shell tool: the emitted `pre-tool` wrapper read the tool arguments from
-  the wrong object and returned silently without a `file_path`, so a guard on shell commands
-  never saw the command and never fired. It now reads `output.args` and passes the complete
-  arguments; the `post-tool` wrapper reads `input.args`. A hook that matches `shell` now matches
-  both the `bash` and `shell` tool ids (opencode 2.5.1 maps `bash` to the canonical id `shell`);
-  the name the plugin receives has not been observed on a real run. A blocking hook reports its
-  `message`, else its `reason`, else a default text naming the hook (an empty message no longer
-  produces an empty error).
+- opencode hooks never ran on opencode 2.x: the emitted plugins used the 1.x module shape
+  (`export const XPlugin = async () => ({ "tool.execute.before": ... })`), which opencode 2.5.1
+  refuses to load (`Plugin must export a default definition with an id and an effect or setup
+  function`), so no hook was ever called. Each emitted plugin is now `export default { id:
+  "magcc-<hook id>", setup(ctx) { ... } }` and registers its hook on the plugin context, in the
+  shape read from the 2.5.1 binary and checked on real runs: `pre-tool` and `post-tool` use
+  `ctx.tool.hook("execute.before" | "execute.after")`, with the tool name (the shell tool is
+  `shell`) and its arguments in `input` (the command is `input.command`); `prompt-submit` uses
+  `ctx.session.hook("prompt")`; `session-start` subscribes to `session.created` on the event bus.
+  A hook blocks by throwing: opencode rejects the tool call and shows the message to the model,
+  and the message is the hook's `message`, else its `reason`, else a default text naming the hook.
+  The emitted plugins target opencode 2.x only: the 2.x loader needs the default export and ignores
+  any other export, and the 1.x shape is no longer produced. The Node `.mjs` hook bodies are
+  unchanged. A hook that matches `shell` matches both the `bash` and `shell` tool ids. A real run
+  on opencode 2.5.1 with the example hook refuses `git push --force` and leaves the remote
+  unchanged.
+- opencode config: `opencode.json` no longer lists the hook plugins in a `plugin` array. opencode
+  discovers `.opencode/plugins/*.js` by itself, and a path in that list is read as an npm package
+  name (`NpmInstallFailedError`), or, with a `./` prefix, is refused as "configured plugin path
+  must be a directory". `opencode.json` is therefore emitted only when the setup declares an MCP
+  server. After upgrading, delete the `opencode.json` that an earlier version emitted for a
+  setup without MCP servers (`build --prune` does not remove it, and `check` does not report it).
 - The `block-force-push` example hook is hardened. It inspects only the `git push` segment of a
   command (the command is cut on `&&`, `||`, `;`, `|`, a lone `&` that is not part of a
   redirection, and line ends; quotes and line continuations are removed first). It catches

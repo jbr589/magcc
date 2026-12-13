@@ -147,13 +147,12 @@ const lib: HookLib = { name: 'session-key.mjs', contents: 'export function helpe
 const hooksSetup = (): Setup =>
   ({ agents: [], policy, hooks: [hook('shared'), hook('claude-only', ['claude-code'])], hookLibs: [lib] } as any);
 
-test('claude-only hook: emitted on the Claude side, ABSENT from the opencode plugin array', () => {
+test('claude-only hook: emitted on the Claude side, ABSENT from the opencode plugins', () => {
   const claude = claudeEmitter.emit(hooksSetup());
   const oc = opencodeEmitter.emit(hooksSetup());
   expect(find(claude, '.claude/hooks/claude-only.mjs')).toBeDefined();
   expect(find(oc, '.opencode/plugins/claude-only.js')).toBeUndefined();
-  const config = JSON.parse(find(oc, 'opencode.json').contents);
-  expect(config.plugin).toEqual(['.opencode/plugins/shared.js']);
+  expect(find(oc, '.opencode/plugins/shared.js')).toBeDefined();
 });
 
 test('shared Node library → emitted verbatim under .claude/hooks/lib/', () => {

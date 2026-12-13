@@ -135,11 +135,11 @@ function refKey(r: DepRef): string {
  * entity (nodes, sorted kind then id) + the STRUCTURAL edges carried by the
  * EXISTING fields:
  * - for each pipeline, each `agent`/`command`/`hook` node → edge
- *   `pipeline:<pipeline.id>` → `<kind>:<ref>` (`via` = node id); the referent of an
+ *   `pipeline:<pipelineId>` → `<kind>:<ref>` (`via` = node id); the referent of an
  *   `agent` node falls back to `node.agent` if `ref` is absent (same rule as
  *   `validatePipeline`);
  * - every NON-agent node carrying `agent` (overriding executor) → additional edge
- *   `pipeline:<pipeline.id>` → `agent:<node.agent>` (`via` = node id);
+ *   `pipeline:<pipelineId>` → `agent:<executorId>` (`via` = node id);
  * - for each agent carrying `mcp: [...]`, one edge `agent:<id>` → `mcp:<serverId>`
  *   per id.
  * INVENTS no edge beyond these fields (no `extends`: resolved and removed
@@ -150,7 +150,7 @@ function refKey(r: DepRef): string {
  *
  * DECLARED edges: for each hook carrying `requires` (already
  * SHAPE-validated and deduplicated at parse time; equivalent local guard here), an edge
- * `hook:<hook.id>` → `<ref>` (`origin:
+ * `hook:<hookId>` → `<ref>` (`origin:
  * 'declared'`) is added **IF** the referent exists among the setup's nodes;
  * OTHERWISE the edge is DROPPED and a message is pushed into `warnings` ("WARN +
  * drop", the advisory counterpart of the hard guard in `validatePipeline` — a
@@ -215,10 +215,14 @@ function structuralPipelineEdges(f: Pipeline, n: PipelineNode): DepEdge[] {
   const out: DepEdge[] = [];
   if (n.type === 'agent' || n.type === 'command' || n.type === 'hook') {
     const ref = n.type === 'agent' ? (n.ref ?? n.agent) : n.ref;
-    if (ref) out.push({ from: { kind: 'pipeline', id: f.id }, to: { kind: n.type, id: ref }, origin: 'structural', via: n.id });
+    if (ref) {
+      const { id: nodeId } = n;
+      out.push({ from: { kind: 'pipeline', id: f.id }, to: { kind: n.type, id: ref }, origin: 'structural', via: nodeId });
+    }
   }
   if (n.agent && n.type !== 'agent') {
-    out.push({ from: { kind: 'pipeline', id: f.id }, to: { kind: 'agent', id: n.agent }, origin: 'structural', via: n.id });
+    const { id: nodeId } = n;
+    out.push({ from: { kind: 'pipeline', id: f.id }, to: { kind: 'agent', id: n.agent }, origin: 'structural', via: nodeId });
   }
   return out;
 }

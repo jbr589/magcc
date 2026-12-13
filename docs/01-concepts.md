@@ -80,7 +80,7 @@ by side at the repository root:
 
 ```
 .claude/     # agents, commands, hooks + settings.json   (Claude Code)
-.opencode/   # agent, command, plugins  (+ opencode.json at the root)
+.opencode/   # agent, command, plugins  (+ opencode.json at the root, MCP servers only)
 .pi/         # agents, prompts, extensions, hooks + APPEND_SYSTEM.md   (pi)
 pipelines/   # pipeline drivers (bash)
 ```
@@ -319,9 +319,9 @@ restriction; `write-gate`, itself, is emitted only on the Claude Code side)*:
 
 | | Claude Code | opencode | pi |
 |---|---|---|---|
-| trigger | `hooks.PreToolUse` block (`matcher: "Write"`) in `.claude/settings.json` | plugin `.opencode/plugins/<id>.js` listed in `opencode.json` | extension `.pi/extensions/<id>/index.ts` (`pi.on("tool_call", …)`), loaded **only after trust** |
+| trigger | `hooks.PreToolUse` block (`matcher: "Write"`) in `.claude/settings.json` | plugin `.opencode/plugins/<id>.js` (discovered by opencode) | extension `.pi/extensions/<id>/index.ts` (`pi.on("tool_call", …)`), loaded **only after trust** |
 | body | `.claude/hooks/write-gate.mjs` (copy of the canonical Node), invoked via `node` | thin JS wrapper → **imports `evaluate`** from the same `.mjs` in process | `.pi/magcc-hooks/write-gate.mjs` (copy of the canonical Node, **never** `.pi/hooks/` — a name reserved by pi, which triggers a blocking deprecation warning in the TUI) — the extension **spawns `node`** on it, same pattern as Claude Code (no in-process import) |
-| contract | `exit 2` blocks, `stderr` surfaces (native) | `tool.execute.before` interprets the verdict (`throw` on `block`) | `tool_call` consults `{block: true, reason}` — the **only event whose return actually blocks** on pi; the other 5 only have a visible/logged signal, never a block (IR-SPEC §7.1) |
+| contract | `exit 2` blocks, `stderr` surfaces (native) | the tool `execute.before` hook interprets the verdict (`throw` on `block`) | `tool_call` consults `{block: true, reason}` — the **only event whose return actually blocks** on pi; the other 5 only have a visible/logged signal, never a block (IR-SPEC §7.1) |
 
 > Cross-target coupling, by design: the opencode plugin imports the `.mjs`
 > from Claude Code — *one logic, two targets*.

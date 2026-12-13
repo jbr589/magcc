@@ -94,10 +94,11 @@ test('opencode: opencode.json carries an mcp object with knowledge (local type)'
   expect(config.mcp.knowledge.enabled).toBe(true);
 });
 
-test('opencode: opencode.json merges mcp (object) + plugin (array)', () => {
+test('opencode: opencode.json carries mcp only; hook plugins are discovered in .opencode/plugins/ (no plugin key)', () => {
   const files = opencodeEmitter.emit(setupOf({ mcp: [mcpOf()], hooks: [hookOf()] }));
   const config = JSON.parse(find(files, 'opencode.json')!.contents);
-  expect(config.plugin).toContain('.opencode/plugins/protect-generated.js');
+  expect(config.plugin).toBeUndefined();
+  expect(find(files, '.opencode/plugins/protect-generated.js')).toBeDefined();
   expect(config.mcp.knowledge.type).toBe('local');
 });
 

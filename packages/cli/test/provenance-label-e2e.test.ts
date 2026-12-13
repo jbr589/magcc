@@ -189,7 +189,6 @@ const NO_LABEL: Record<string, string> = {
     '.gitattributes -text',
     'AGENTS.md -text',
     'CLAUDE.md -text',
-    'opencode.json -text',
   ]),
   '.opencode/agent/own-agent.md': L([
     '---',
@@ -233,21 +232,22 @@ const NO_LABEL: Record<string, string> = {
     '',
     'const MATCH_TOOLS = new Set(["bash", "shell"])',
     '',
-    'export const GuardPlugin = async ({ $ }) => {',
-    '  return {',
-    '    "tool.execute.before": async (input, output) => {',
-    '      if (MATCH_TOOLS.size && !MATCH_TOOLS.has(input.tool)) return',
-    '      const args = output?.args ?? {}',
+    'export default {',
+    '  id: "magcc-guard",',
+    '  setup(ctx) {',
+    '    ctx.tool.hook("execute.before", async (e) => {',
+    '      if (MATCH_TOOLS.size && !MATCH_TOOLS.has(e.tool)) return',
+    '      const args = e.input && typeof e.input === "object" ? e.input : {}',
     '      const filePath = args.file_path || args.filePath',
     '      const payload = {',
     '        tool_input: filePath ? { ...args, file_path: filePath } : { ...args },',
-    '        tool_name: input.tool,',
-    '        session_id: input.sessionID,',
+    '        tool_name: e.tool,',
+    '        session_id: e.sessionID,',
     '      }',
-    '      const v = evaluate(payload)',
+    '      const v = await evaluate(payload)',
     '      if (v.block) throw new Error(v.message || v.reason || "blocked by hook guard")',
-    '    },',
-    '  }',
+    '    })',
+    '  },',
     '}',
   ]),
   '.pi/APPEND_SYSTEM.md': L([
@@ -379,14 +379,6 @@ const NO_LABEL: Record<string, string> = {
     '',
     'The own rule body.',
   ]),
-  'opencode.json': L([
-    '{',
-    '  "$schema": "https://opencode.ai/config.json",',
-    '  "plugin": [',
-    '    ".opencode/plugins/guard.js"',
-    '  ]',
-    '}',
-  ]),
   'pipelines/flow.json': L([
     '{',
     '  "id": "flow",',
@@ -448,8 +440,8 @@ const NO_LABEL: Record<string, string> = {
 
 /** The pi subagent runtime is a large static file: pinned by its length and digest. */
 const PI_RUNTIME_PATH = '.pi/extensions/magcc-subagents/index.ts';
-const PI_RUNTIME_LENGTH = 14870;
-const PI_RUNTIME_SHA256 = 'c63d4b3b64588da1a62260a19791a74b92da6b2d8daba29ffc563687d6d05952';
+const PI_RUNTIME_LENGTH = 14976;
+const PI_RUNTIME_SHA256 = 'dacd1435739347b7cc34c290e27c90286c88dc35f95241a52900acfc972c6838';
 
 /** The exact paths of the reference tree, runtime included. */
 const NO_LABEL_PATHS = [...Object.keys(NO_LABEL), PI_RUNTIME_PATH].sort();
@@ -585,7 +577,6 @@ describe('(f) with [setup] base_label only the headers of the inherited entries 
     const touched = new Set(ALL_EDITS.map((e) => e[0]));
     const same = NO_LABEL_PATHS.filter((p) => !touched.has(p) && p !== PI_RUNTIME_PATH);
     expect(same).toContain('.claude/settings.json');
-    expect(same).toContain('opencode.json');
     expect(same).toContain('pipelines/flow.json');
     expect(same).toContain('.claude/hooks/lib/util.mjs');
     for (const p of same) expect(tree[p], p).toBe(NO_LABEL[p]);

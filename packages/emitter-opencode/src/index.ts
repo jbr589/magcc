@@ -72,21 +72,6 @@ function opencodeCommand(setup: Setup, c: Command): EmittedFile {
 // ─── Hooks (§7.2): one canonical Node body (.mjs), thin JS wrappers ───
 
 /**
- * PascalCase of an id, used to name the plugin export. Any character outside
- * `[A-Za-z0-9]` is a separator (so `-`, `_`, `.` all work) and a leading digit is
- * prefixed with `_`: the result is a valid JavaScript identifier for every accepted id.
- * Kebab and snake ids keep their historical name (`guard-write` → `GuardWritePlugin`).
- */
-function pluginExportName(id: string): string {
-  const name = id
-    .split(/[^A-Za-z0-9]+/)
-    .filter(Boolean)
-    .map((s) => s[0].toUpperCase() + s.slice(1))
-    .join('') + 'Plugin';
-  return /^[0-9]/.test(name) ? `_${name}` : name;
-}
-
-/**
  * Prefixes the Node body (`.mjs`, no shebang) with the "generated" header (slash
  * comment) — same rule as on the Claude Code side, but emitted under a path OWNED
  * by opencode (`.opencode/hooks/<id>.mjs`): no dependency on the Claude emitter's
@@ -98,97 +83,107 @@ function nodeBodyWithHeader(impl: string, id: string, provenance?: Record<string
   return `${header}\n${impl}`;
 }
 
-// opencode generic-bus `event.type` per neutral event — ONLY for events whose
-// `OPENCODE_EVENTS[…]` is the generic name `"event"` (the `event` plugin hook is
-// multiplexed: it receives EVERY bus event and must filter on `event.type`).
-// Named hooks (`chat.message`, `tool.execute.before/after`) are already scoped by
-// opencode itself — no filter needed here.
-// `session-end` (like `stop`) has NO entry here: `OPENCODE_EVENTS['session-end']
-// === null` already filters it out upstream (`targetsOpencode` + the `.filter` in
-// `opencodeConfig`, §7.1 "—") — a `session-end` hook never reaches this code.
+// opencode bus `event.type` per neutral event — ONLY for the events delivered through the
+// bus subscription (`ctx.event.subscribe`), not through a named hook. `session-end` (like
+// `stop`) has NO entry here: `OPENCODE_EVENTS['session-end'] === null` already filters it
+// out upstream (`targetsOpencode` + the `.filter` in `opencodeConfig`, §7.1 "—") — a
+// `session-end` hook never reaches this code.
 const OPENCODE_BUS_EVENT_TYPE: Partial<Record<HookEvent, string>> = {
   'session-start': 'session.created',
 };
 
 /**
- * Thin JS wrapper per hook: imports `evaluate` from the canonical Node body IN
- * PROCESS (no bash shell-out), under a path owned by opencode
- * (`.opencode/hooks/<id>.mjs` — no cross-target coupling to `.claude/hooks/`).
- * Three shapes depending on the event:
- *   - tool (pre/post-tool): filters the matched tools, then hands the body the FULL
- *     tool arguments as `tool_input` (read from `output.args` before the call, from
- *     `input.args` after it — the plugin types of opencode), plus `file_path` when the
- *     tool names one (`file_path` or `filePath`); never silent for lack of a file;
- *   - generic bus (`event`, e.g. session-start): filters on `event.type` so that
- *     it only reacts to the requested neutral event, not to the whole bus;
- *   - named hook (e.g. `chat.message`): already scoped by opencode, no type or
- *     `file_path` filter required.
- * `verdict.block` → `throw new Error` (same exit-2 contract as the former bash bridge),
- * with `message`, else `reason`, else a default text naming the hook.
+ * opencode 2.x plugin id of a hook: `magcc-<hook id>`. Unique per hook (the id rule makes hook ids
+ * unique) and never in the `opencode.` namespace opencode reserves for its built-in plugins.
+ */
+function opencodePluginId(hookId: string): string {
+  return `magcc-${hookId}`;
+}
+
+/**
+ * Thin JS plugin per hook, in the opencode 2.x module format (verified on opencode 2.5.1): a
+ * `default` export `{ id, setup(ctx) }` — the 1.x shape `export const XPlugin = async () => ({ … })`
+ * is refused by 2.x ("Plugin must export a default definition…") and the hook never runs.
+ * `setup` registers the hook on the plugin context and imports `evaluate` from the canonical Node
+ * body IN PROCESS (no bash shell-out), under a path owned by opencode (`.opencode/hooks/<id>.mjs`
+ * — no cross-target coupling to `.claude/hooks/`). Shapes, by event:
+ *   - tool (pre/post-tool): `ctx.tool.hook("execute.before" | "execute.after", cb)`; the event
+ *     carries `{ tool, input, sessionID, … }` (the shell tool is named `shell`, its command is
+ *     `input.command`; after the call the same `input` is still there, plus `status`/`result`).
+ *     It filters the matched tools, then hands the body the FULL tool arguments as `tool_input`,
+ *     plus `file_path` when the tool names one (`file_path` or `filePath`); never silent for lack
+ *     of a file;
+ *   - prompt-submit: `ctx.session.hook("prompt", cb)`, event `{ sessionID, prompt: { text } }`;
+ *     the body receives `prompt` (the text) and `session_id`;
+ *   - session-start: a bus subscription (`ctx.event.subscribe({ types: ["session.created"] })`)
+ *     consumed in the background; the body receives the bus event plus `session_id`. A bus event
+ *     cannot be refused, so a `block` verdict is reported on stderr, never thrown into the loop.
+ * `verdict.block` → `throw new Error` (the exit-2 contract; opencode rejects the tool call or the
+ * prompt and shows the message to the model), with `message`, else `reason`, else a default text
+ * naming the hook.
  */
 function opencodePlugin(h: Hook & { match: HookSelector[] }, provenance?: Record<string, string>): EmittedFile {
   // Non-null: opencodeConfig filters out unsupported events (stop) upstream.
   const event = OPENCODE_EVENTS[h.event]!;
-  const exportName = pluginExportName(h.id);
   const header = generatedHeaderFor(provenanceSource(provenance, `hook:${h.id}`, `hooks/${h.id}.toml`), 'slash');
   const isTool = h.event === 'pre-tool' || h.event === 'post-tool';
   const busType = OPENCODE_BUS_EVENT_TYPE[h.event];
 
   // Readable rejection: the body's `message`, else its `reason`, else a default naming the hook.
-  const blockLine = `if (v.block) throw new Error(v.message || v.reason || ${JSON.stringify(`blocked by hook ${h.id}`)})`;
+  const { id: hookId } = h;
+  const reject = `throw new Error(v.message || v.reason || ${JSON.stringify(`blocked by hook ${hookId}`)})`;
 
-  let body: string;
+  let pre = '';
+  let setup: string;
   if (isTool) {
     const tools = opencodeMatchTools(h.match);
     const set = tools.map((t) => JSON.stringify(t)).join(', ');
-    // opencode types: `tool.execute.before` → arguments in `output.args`;
-    // `tool.execute.after` → arguments in `input.args`.
-    const argsSource = h.event === 'pre-tool' ? 'output?.args' : 'input?.args';
-    body =
-`const MATCH_TOOLS = new Set([${set}])
-
-export const ${exportName} = async ({ $ }) => {
-  return {
-    "${event}": async (input, output) => {
-      if (MATCH_TOOLS.size && !MATCH_TOOLS.has(input.tool)) return
-      const args = ${argsSource} ?? {}
+    pre = `const MATCH_TOOLS = new Set([${set}])\n\n`;
+    // `execute.before` and `execute.after` both carry the arguments in `input`.
+    setup =
+`    ctx.tool.hook(${JSON.stringify(event === 'tool.execute.before' ? 'execute.before' : 'execute.after')}, async (e) => {
+      if (MATCH_TOOLS.size && !MATCH_TOOLS.has(e.tool)) return
+      const args = e.input && typeof e.input === "object" ? e.input : {}
       const filePath = args.file_path || args.filePath
       const payload = {
         tool_input: filePath ? { ...args, file_path: filePath } : { ...args },
-        tool_name: input.tool,
-        session_id: input.sessionID,
+        tool_name: e.tool,
+        session_id: e.sessionID,
       }
-      const v = evaluate(payload)
-      ${blockLine}
-    },
-  }
-}
-`;
+      const v = await evaluate(payload)
+      if (v.block) ${reject}
+    })`;
   } else if (busType) {
-    body =
-`export const ${exportName} = async ({ $ }) => {
-  return {
-    "${event}": async ({ event }) => {
-      if (event?.type !== ${JSON.stringify(busType)}) return
-      const v = evaluate(event)
-      ${blockLine}
-    },
-  }
-}
-`;
+    setup =
+`    const consume = async () => {
+      for await (const event of ctx.event.subscribe({ types: [${JSON.stringify(busType)}] })) {
+        try {
+          const { data } = event
+          const v = await evaluate({ ...event, session_id: data?.sessionID })
+          if (v.block) ${reject}
+        } catch (err) {
+          console.error(String(err?.message ?? err))
+        }
+      }
+    }
+    consume().catch((err) => console.error(String(err?.message ?? err)))`;
   } else {
-    body =
-`export const ${exportName} = async ({ $ }) => {
-  return {
-    "${event}": async (input) => {
-      const payload = input ?? {}
-      const v = evaluate(payload)
-      ${blockLine}
-    },
+    setup =
+`    ctx.session.hook("prompt", async (e) => {
+      const payload = { prompt: e.prompt?.text ?? "", session_id: e.sessionID }
+      const v = await evaluate(payload)
+      if (v.block) ${reject}
+    })`;
   }
+
+  const body =
+`${pre}export default {
+  id: ${JSON.stringify(opencodePluginId(hookId))},
+  setup(ctx) {
+${setup}
+  },
 }
 `;
-  }
 
   return {
     path: `.opencode/plugins/${h.id}.js`,
@@ -255,10 +250,11 @@ function opencodeMemory(memory?: Memory, provenance?: Record<string, string>): E
  * canonical Node body per hook (`nodeBodyWithHeader`) + the shared libraries
  * (`hookLibs`, relative `./lib/<name>` imports resolved from that same folder) —
  * OWNED by this target (no dependency on `.claude/hooks/`); one thin JS plugin
- * per hook (in-process import of the canonical body); and ONE `opencode.json`
- * carrying `plugin` (array) AND/OR `mcp` (object) — merged into a single
- * deterministic file. Emitted as soon as there is at least one hook (opencode
- * side) OR one MCP server.
+ * per hook (in-process import of the canonical body), which opencode discovers by
+ * itself in `.opencode/plugins/` (NO `plugin` key in `opencode.json`: opencode 2.x
+ * reads a path in that list as a package name, or as a directory, and warns on a
+ * file); and ONE `opencode.json` carrying `mcp` (object), emitted only when there
+ * is at least one MCP server.
  */
 function opencodeConfig(
   hooks: Hook[], mcp: McpServer[], hookLibs: HookLib[], provenance?: Record<string, string>,
@@ -284,11 +280,10 @@ function opencodeConfig(
     files.push(...sortedHooks.map((h) => opencodePlugin(h, provenance)));
   }
 
-  if (!sortedHooks.length && !sortedMcp.length) return files;
+  if (!sortedMcp.length) return files;
 
   const config: Record<string, unknown> = { $schema: 'https://opencode.ai/config.json' };
-  if (sortedHooks.length) config.plugin = sortedHooks.map((h) => `.opencode/plugins/${h.id}.js`);
-  if (sortedMcp.length) config.mcp = opencodeMcpBlock(sortedMcp);
+  config.mcp = opencodeMcpBlock(sortedMcp);
 
   files.push({ path: 'opencode.json', contents: `${JSON.stringify(config, null, 2)}\n` });
   return files;

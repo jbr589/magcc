@@ -100,7 +100,7 @@ test('claude: zero hooks → no settings.json', () => {
 });
 
 // ── opencode: JS plugin imports the canonical Node body IN PROCESS ────────────
-test('opencode: thin JS plugin imports evaluate() + opencode.json plugin array', () => {
+test('opencode: thin JS plugin imports evaluate(), no opencode.json (hook-only setup, plugins are discovered)', () => {
   const files = opencodeEmitter.emit(setupOf([hookOf()]));
   const plugin = find(files, '.opencode/plugins/protect-generated.js')!;
   // Canonical Node body OWNED by opencode: no more cross-target coupling to the
@@ -113,8 +113,8 @@ test('opencode: thin JS plugin imports evaluate() + opencode.json plugin array',
   const body = find(files, '.opencode/hooks/protect-generated.mjs')!;
   expect(body.contents).toContain('export function evaluate(payload)');
   expect(body.contents).toContain('canonical body');
-  expect(plugin.contents).toContain('"tool.execute.before"');
-  expect(plugin.contents).toContain('ProtectGeneratedPlugin');
+  expect(plugin.contents).toContain('ctx.tool.hook("execute.before"');
+  expect(plugin.contents).toContain('id: "magcc-protect-generated"');
   expect(plugin.contents).toContain(
     'if (v.block) throw new Error(v.message || v.reason || "blocked by hook protect-generated")',
   );
@@ -125,9 +125,9 @@ test('opencode: thin JS plugin imports evaluate() + opencode.json plugin array',
   expect(plugin.contents).not.toContain('runBashHook');
   expect(plugin.contents).not.toContain('run-bash-hook');
 
-  const config = JSON.parse(find(files, 'opencode.json')!.contents);
-  expect(config.$schema).toBe('https://opencode.ai/config.json');
-  expect(config.plugin).toContain('.opencode/plugins/protect-generated.js');
+  // opencode discovers `.opencode/plugins/*.js` by itself; a `plugin` entry for a file is
+  // rejected by opencode 2.x, so a hook-only setup emits no opencode.json at all.
+  expect(find(files, 'opencode.json')).toBeUndefined();
 });
 
 test('opencode: zero hooks → no opencode.json', () => {
@@ -137,9 +137,9 @@ test('opencode: zero hooks → no opencode.json', () => {
 
 // ── NON-tool branches of the opencode wrapper (session-start / prompt-submit) ─
 // `opencodePlugin` (emitter-opencode) has 3 forms depending on the event: tool
-// (pre/post-tool, covered above), generic bus filtered by `event.type`
-// (session-start → busType="session.created"), and a NAMED hook with no
-// filter (prompt-submit → "chat.message", already scoped by opencode itself).
+// (pre/post-tool, covered above), a bus subscription on `session.created`
+// (session-start), and the session `prompt` hook (prompt-submit, already scoped
+// by opencode itself).
 // These last two forms are exercised here.
 const sessionHook = (): Hook => ({
   id: 'session-hook', description: 'd', event: 'session-start', match: [],
@@ -150,23 +150,21 @@ const promptHook = (): Hook => ({
   contract: 'block-on-exit-2', impl: 'export function evaluate() { return { block: false } }',
 });
 
-test('opencode: session-start hook → generic "event" bus wrapper filtered by event.type === "session.created"', () => {
+test('opencode: session-start hook → bus subscription on session.created', () => {
   const plugin = find(opencodeEmitter.emit(setupOf([sessionHook()])), '.opencode/plugins/session-hook.js')!;
-  expect(plugin.contents).toContain('"event": async ({ event }) => {');
-  expect(plugin.contents).toContain('if (event?.type !== "session.created") return');
-  expect(plugin.contents).toContain('const v = evaluate(event)');
+  expect(plugin.contents).toContain('ctx.event.subscribe({ types: ["session.created"] })');
+  expect(plugin.contents).toContain('await evaluate({ ...event, session_id: data?.sessionID })');
   // NO filter on tool/file_path (reserved for the pre/post-tool branch).
   expect(plugin.contents).not.toContain('MATCH_TOOLS');
   expect(plugin.contents).not.toContain('file_path');
 });
 
-test('opencode: prompt-submit hook → NAMED "chat.message" hook wrapper (already scoped by opencode, no filter)', () => {
+test('opencode: prompt-submit hook → session "prompt" hook (already scoped by opencode, no filter)', () => {
   const plugin = find(opencodeEmitter.emit(setupOf([promptHook()])), '.opencode/plugins/prompt-hook.js')!;
-  expect(plugin.contents).toContain('"chat.message": async (input) => {');
-  expect(plugin.contents).toContain('const payload = input ?? {}');
-  expect(plugin.contents).toContain('const v = evaluate(payload)');
-  // Neither a bus-type filter (reserved for session-start) nor a tool filter.
-  expect(plugin.contents).not.toContain('event?.type');
+  expect(plugin.contents).toContain('ctx.session.hook("prompt", async (e) => {');
+  expect(plugin.contents).toContain('const v = await evaluate(payload)');
+  // Neither a bus subscription (reserved for session-start) nor a tool filter.
+  expect(plugin.contents).not.toContain('ctx.event.subscribe');
   expect(plugin.contents).not.toContain('MATCH_TOOLS');
 });
 
@@ -193,7 +191,7 @@ test('claude: does emit the "stop" hook under the "Stop" key of settings.json', 
   expect(settings.hooks.Stop[0].hooks[0].command).toContain('stop-hook.mjs');
 });
 
-test('opencode: WARN+SKIP the "stop" hook — ABSENT from the plugin array AND no file emitted for it', () => {
+test('opencode: WARN+SKIP the "stop" hook — ABSENT from the plugins AND no file emitted for it', () => {
   const files = opencodeEmitter.emit(setupOf([stopHook()]));
   expect(find(files, '.opencode/plugins/stop-hook.js')).toBeUndefined();
   expect(find(files, '.opencode/hooks/stop-hook.mjs')).toBeUndefined();
@@ -203,9 +201,8 @@ test('opencode: WARN+SKIP the "stop" hook — ABSENT from the plugin array AND n
 
 test('"stop" hook mixed with a "pre-tool" hook → opencode emits ONLY the pre-tool (stop still dropped)', () => {
   const files = opencodeEmitter.emit(setupOf([stopHook(), hookOf()]));
-  const config = JSON.parse(find(files, 'opencode.json')!.contents);
-  expect(config.plugin).toEqual(['.opencode/plugins/protect-generated.js']);
-  expect(config.plugin).not.toContain('.opencode/plugins/stop-hook.js');
+  expect(find(files, '.opencode/plugins/protect-generated.js')).toBeDefined();
+  expect(find(files, '.opencode/plugins/stop-hook.js')).toBeUndefined();
 });
 
 // ── event "session-end": supported by Claude, NOT by opencode (no equivalent) ──
@@ -230,7 +227,7 @@ test('claude: does emit the "session-end" hook under the "SessionEnd" key of set
   expect(settings.hooks.SessionEnd[0].hooks[0].command).toContain('session-end-hook.mjs');
 });
 
-test('opencode: WARN+SKIP the "session-end" hook — ABSENT from the plugin array AND no file emitted for it', () => {
+test('opencode: WARN+SKIP the "session-end" hook — ABSENT from the plugins AND no file emitted for it', () => {
   const files = opencodeEmitter.emit(setupOf([sessionEndHook()]));
   expect(find(files, '.opencode/plugins/session-end-hook.js')).toBeUndefined();
   expect(find(files, '.opencode/hooks/session-end-hook.mjs')).toBeUndefined();
@@ -239,9 +236,8 @@ test('opencode: WARN+SKIP the "session-end" hook — ABSENT from the plugin arra
 
 test('"session-end" hook mixed with a "pre-tool" hook → opencode emits ONLY the pre-tool', () => {
   const files = opencodeEmitter.emit(setupOf([sessionEndHook(), hookOf()]));
-  const config = JSON.parse(find(files, 'opencode.json')!.contents);
-  expect(config.plugin).toEqual(['.opencode/plugins/protect-generated.js']);
-  expect(config.plugin).not.toContain('.opencode/plugins/session-end-hook.js');
+  expect(find(files, '.opencode/plugins/protect-generated.js')).toBeDefined();
+  expect(find(files, '.opencode/plugins/session-end-hook.js')).toBeUndefined();
 });
 
 // ── Determinism ──────────────────────────────────────────────────────────────

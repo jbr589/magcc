@@ -167,7 +167,8 @@ What you can see:
 | An entity `id` outside `^[a-z0-9][a-z0-9._-]*$` | used as-is | `WARN` and fallback to the id derived from the file name; if that one is invalid too, the entity is dropped |
 | Ids that are already lowercase kebab-case | n/a | **identical outputs** |
 | A command with the `shell` capability, on Claude Code | nothing | one `WARN` per command (it is emitted as the pre-approved tool `Bash`); outputs unchanged |
-| A hook that matches `shell`, on opencode | the hook never saw the command | fires on the shell tool, with the command |
+| A hook that matches `shell`, on opencode | the plugin was not loaded by opencode 2.x, so the hook never ran | the plugin loads and fires on the shell tool, with the command; a blocking hook rejects the call |
+| `opencode.json`, on a setup with hooks and no MCP server | listed each plugin in a `plugin` array | not emitted (opencode discovers `.opencode/plugins/*.js`); delete the old file by hand |
 | A pi subagent task | passed as a command-line argument | passed on stdin; an empty or blank task is refused before `pi` starts |
 
 If a hook stops firing, or is skipped with a `WARN`, replace the filter in its `match` with the

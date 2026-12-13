@@ -293,10 +293,11 @@ describe('opencodeEmitter: plugin wrapper (tool hook pre-tool/post-tool)', () =>
     expect(plugin!.contents).toContain('import { evaluate } from "../hooks/guard-write.mjs"');
   });
 
-  test('plugin export in PascalCase + Plugin suffix (pluginExportName)', () => {
+  test('opencode 2.x module: default export with id `magcc-<hook id>` and setup, hook on execute.before', () => {
     const plugin = files.find((f) => f.path === '.opencode/plugins/guard-write.js');
-    expect(plugin!.contents).toContain('export const GuardWritePlugin =');
-    expect(plugin!.contents).toContain('"tool.execute.before"');
+    expect(plugin!.contents).toContain('export default {');
+    expect(plugin!.contents).toContain('id: "magcc-guard-write"');
+    expect(plugin!.contents).toContain('ctx.tool.hook("execute.before"');
   });
 
   test('.opencode/hooks/<id>.mjs present: canonical Node body + generated header', () => {
@@ -312,29 +313,26 @@ describe('opencodeEmitter: plugin wrapper (generic-bus hook session-start)', () 
   const setup = emptySetup({ hooks: [hook] });
   const files = opencodeEmitter.emit(setup);
 
-  test('session-start → wrapper filtering on event.type === "session.created" (generic bus)', () => {
+  test('session-start → bus subscription on session.created (opencode 2.x)', () => {
     const plugin = files.find((f) => f.path === '.opencode/plugins/greet-session.js');
     expect(plugin).toBeDefined();
-    expect(plugin!.contents).toContain('if (event?.type !== "session.created") return');
-    expect(plugin!.contents).toContain('export const GreetSessionPlugin =');
+    expect(plugin!.contents).toContain('ctx.event.subscribe({ types: ["session.created"] })');
+    expect(plugin!.contents).toContain('id: "magcc-greet-session"');
   });
 });
 
-describe('opencodeEmitter: opencode.json aggregates the plugins (sorted by id)', () => {
+describe('opencodeEmitter: hook plugins are discovered by opencode, not listed in opencode.json', () => {
   const hookA: Hook = { ...parseHook(HOOK_PRETOOL_TOML, 'guard-write'), impl: IMPL_BODY };
   const hookB: Hook = { ...parseHook(HOOK_SESSION_START_TOML, 'greet-session'), impl: IMPL_BODY };
   const setup = emptySetup({ hooks: [hookA, hookB] });
   const files = opencodeEmitter.emit(setup);
 
-  test('opencode.json carries plugin: [...] sorted by id, no mcp key (no server)', () => {
-    const configFile = files.find((f) => f.path === 'opencode.json');
-    expect(configFile).toBeDefined();
-    const config = JSON.parse(configFile!.contents);
-    expect(config.plugin).toEqual([
+  test('one plugin file per hook, and no opencode.json without an MCP server', () => {
+    expect(files.map((f) => f.path).filter((p) => p.startsWith('.opencode/plugins/')).sort()).toEqual([
       '.opencode/plugins/greet-session.js',
       '.opencode/plugins/guard-write.js',
     ]);
-    expect(config.mcp).toBeUndefined();
+    expect(files.find((f) => f.path === 'opencode.json')).toBeUndefined();
   });
 });
 

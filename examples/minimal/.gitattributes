@@ -15,4 +15,3 @@
 .gitattributes -text
 AGENTS.md -text
 CLAUDE.md -text
-opencode.json -text

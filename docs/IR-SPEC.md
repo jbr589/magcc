@@ -379,10 +379,10 @@ contract    = "block-on-exit-2"   # 0 = allows, 2 = blocks (stderr reported back
 
 | IR `event` | Claude Code | opencode (plugin) | pi (extension) | local Agent SDK |
 |---|---|---|---|---|
-| `session-start` | `SessionStart` | plugin init | `session_start` | `SessionStart` hook |
-| `prompt-submit` | `UserPromptSubmit` | `chat.message` | `before_agent_start` | `UserPromptSubmit` hook |
-| `pre-tool` | `PreToolUse` (+ `matcher`) | `tool.execute.before` | `tool_call` | `PreToolUse` hook |
-| `post-tool` | `PostToolUse` | `tool.execute.after` | `tool_result` | `PostToolUse` hook |
+| `session-start` | `SessionStart` | bus event `session.created` | `session_start` | `SessionStart` hook |
+| `prompt-submit` | `UserPromptSubmit` | session `prompt` hook | `before_agent_start` | `UserPromptSubmit` hook |
+| `pre-tool` | `PreToolUse` (+ `matcher`) | tool `execute.before` hook | `tool_call` | `PreToolUse` hook |
+| `post-tool` | `PostToolUse` | tool `execute.after` hook | `tool_result` | `PostToolUse` hook |
 | `stop` | `Stop` | — | `agent_settled` | `Stop` hook |
 | `session-end` | `SessionEnd` | — | `session_shutdown` | `SessionEnd` hook |
 
@@ -451,16 +451,23 @@ forces trust; any mitigation (outside the IR) and the residual risk are accepted
   of the `.mjs`. Native contract: `exit 2` blocks, `stderr` is reported back.
 - **opencode**: already hosts Node in process → a thin `.js` plugin **imports
   `evaluate`** from the canonical `.mjs` (no spawn), builds the `payload`,
-  and `throw`s `message || reason` if `block` (falling back to a default text naming the hook, so an empty message never yields an empty error)
-  + adds it to the `plugin` array of `opencode.json`. For the tool events the wrapper filters on
-  the matched tools and passes the body the **complete tool arguments** as `tool_input`, with
-  `file_path` added when the tool names one (`file_path` or `filePath`), plus `tool_name` and
-  `session_id`; there is no longer a `file_path` filter, so a hook on the shell tool sees the
-  command. The arguments are read where the opencode plugin types put them: in `output.args`
-  for `tool.execute.before` (`pre-tool`) and in `input.args` for `tool.execute.after`
-  (`post-tool`). The shell tool of opencode (2.5.1) takes `command`, `workdir` and `timeout`. A hook
-  matching `shell` is matched against both tool ids `bash` and `shell` (opencode 2.5.1 maps `bash` to the
-  canonical id `shell`; the name the plugin receives has not been observed on a real run).
+  and `throw`s `message || reason` if `block` (falling back to a default text naming the hook, so an empty message never yields an empty error).
+  The plugin is in the opencode 2.x module format (checked on opencode 2.5.1): a `default` export
+  `{ id: "magcc-<hook id>", setup(ctx) }`, where `setup` registers the hook on the plugin context
+  (a module without that default export is refused by opencode 2.x and its hooks never run; the
+  1.x shape is not emitted). It is not listed in `opencode.json`: opencode discovers
+  `.opencode/plugins/*.js` itself, and `opencode.json` is emitted only for MCP servers. For the tool
+  events the hook is `ctx.tool.hook("execute.before")` (`pre-tool`) or `ctx.tool.hook("execute.after")`
+  (`post-tool`); the event carries `tool`, `input` (the tool arguments, before and after the call),
+  and `sessionID`. The wrapper filters on the matched tools and passes the body the **complete tool
+  arguments** as `tool_input`, with `file_path` added when the tool names one (`file_path` or
+  `filePath`), plus `tool_name` and `session_id`; there is no `file_path` filter, so a hook on the
+  shell tool sees the command (the shell tool is named `shell` and takes `command`, `workdir` and
+  `timeout`; a hook matching `shell` is also matched against `bash`). A throw rejects the tool call
+  and the model sees the message. `prompt-submit` is `ctx.session.hook("prompt")` (the body gets
+  `prompt`, the text, and `session_id`; a throw rejects the prompt). `session-start` subscribes to
+  `session.created` on the event bus (`ctx.event.subscribe`); a bus event cannot be refused, so a
+  `block` verdict is reported on stderr instead of thrown.
 - **pi**: one thin TS extension per hook (`.pi/extensions/<id>/index.ts`) that
   **spawns `node`** on the canonical `.mjs` copied alongside it under
   `.pi/magcc-hooks/<id>.mjs` (+ `.pi/magcc-hooks/lib/<name>` for the `hookLibs`),

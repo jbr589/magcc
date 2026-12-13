@@ -1206,7 +1206,7 @@ export function runDeps(dir: string, json: boolean): void {
     const edges = graph.edges.filter((e) => e.origin === origin);
     console.log(`${origin === 'structural' ? 'Structural edges:' : 'Declared edges (requires):'}`);
     if (!edges.length) console.log('  (none)');
-    for (const e of edges) console.log(`  · ${fmt(e.from)} → ${fmt(e.to)}${e.via ? ` (via ${e.via})` : ''}`);
+    for (const { from, to, via } of edges) console.log(`  · ${fmt(from)} → ${fmt(to)}${via ? ` (via ${via})` : ''}`);
     console.log('');
   }
 
