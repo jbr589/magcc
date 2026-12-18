@@ -4,6 +4,20 @@ All notable changes to `@jbr589/magcc` are documented here. The project follows
 Semantic Versioning; while the version is `0.x`, a breaking change to the
 IR format or to the CLI bumps the minor version and a fix bumps the patch version.
 
+## [0.4.1] - 2026-12-18
+
+### Changed
+
+- The emitted pi subagent runtime (`.pi/extensions/magcc-subagents/index.ts`) is refactored
+  without a behaviour change: property accesses are destructured. Running `build` again
+  rewrites that file; until then, `check` reports the drift.
+- Internal refactors of the same kind in the dependency graph (`packages/core`) and the CLI
+  project lookup; no output or behaviour change.
+
+### Documentation
+
+- `docs/IR-SPEC.md`: the model policy example resolves the `apex` tier to `claude-fable-5-2`.
+
 ## [0.4.0] - 2026-12-13
 
 ### Changed (breaking)

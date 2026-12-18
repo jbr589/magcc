@@ -139,7 +139,7 @@ provider, at build time: the tier therefore no longer resolves to a **model alon
 fast     = "claude-haiku-5-5"
 standard = "claude-sonnet-5-5"
 deep     = "claude-opus-5-5"
-apex     = "claude-fable-5-1"
+apex     = "claude-fable-5-2"
 
 [efforts.anthropic]
 # `fast` deliberately ABSENT → no field emitted (inherits from the session).
