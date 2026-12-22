@@ -4,11 +4,11 @@ mode: subagent
 model: github-copilot/gpt-5.1
 permission:
   write:
-    "docs/**": allow
     "*": deny
+    "docs/**": allow
   edit:
-    "docs/**": allow
     "*": deny
+    "docs/**": allow
 ---
 <!-- Generated from setup/agents/docwriter-agent.md — do not edit by hand. -->
 

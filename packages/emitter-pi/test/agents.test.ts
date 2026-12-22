@@ -73,6 +73,24 @@ describe('1. AGENT_TOKENS', () => {
 
 // ─── 2. Read-only agent: restricted allowlist, shell kept ─────────────────────
 describe('2. Read-only agent (access.write=[] and edit=[])', () => {
+  test('capabilities resolving to no pi tool ([web]) → tools: floored to read + explicit WARN, never full access', () => {
+    const a = parseAgent(`---
+id: web-only
+description: "d"
+tier: standard
+capabilities: [web]
+access:
+  write: []
+  edit: []
+---
+Body.`, 'web-only');
+    const warn = spyOnWarn();
+    let f;
+    try { [f] = emitPiAgents(setupOf({ agents: [a] })); } finally { warn.restore(); }
+    expect(f.contents).toContain('tools: read\n');
+    expect(warn.calls.some((c) => c.includes('"web-only"') && c.includes('floored'))).toBe(true);
+  });
+
   test('tools: read, grep, find, bash — write/edit ABSENT, "search" translated to grep+find', () => {
     const a = parseAgent(`---
 id: readonly-agent

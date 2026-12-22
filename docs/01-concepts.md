@@ -405,8 +405,8 @@ access:
 
 | `access` case | Claude Code | opencode | pi |
 |---|---|---|---|
-| read-only (`write/edit: []`) | **reconstituted**: Write/Edit **omitted** from `tools:`, Bash **kept** (→ `tools: Read, Grep, Glob, Bash`) | **native**: `permission:` `write: deny` · `edit: deny` | **reconstituted**, same pattern as Claude Code: `write`/`edit` **omitted** from `tools:`, `bash` **kept** (→ `tools: read, grep, find, bash`) |
-| fine scope (`write: ["docs/**"]`) | **loss**: no per-agent scope → global `path-guard` hook + `WARN` | **native**: per-agent patterns | **loss**: the `pi -p` spawn has no path-scope option → dedicated `WARN` + same mitigation (global `path-guard` hook) |
+| read-only (`write/edit: []`) | **reconstituted**: Write/Edit **omitted** from `tools:`, Bash **kept** (→ `tools: Read, Grep, Glob, Bash`) | **native**: `permission:` `deny` for `write`, `edit`, the shell, search and web tools outside its capabilities, and the tools that act on their own (subagents, scheduled commands, Code Mode…) | **reconstituted**, same pattern as Claude Code: `write`/`edit` **omitted** from `tools:`, `bash` **kept** (→ `tools: read, grep, find, bash`) |
+| fine scope (`write: ["docs/**"]`) | **loss**: no per-agent scope → global `path-guard` hook + `WARN` | **native** on the editing tools: per-agent patterns; the shell and the subagents are not limited → `WARN` | **loss**: the `pi -p` spawn has no path-scope option → dedicated `WARN` + same mitigation (global `path-guard` hook) |
 
 > The compiler *documents* the asymmetry instead of hiding it: deny-all is
 > reconstituted on Claude Code via the tool allowlist; fine path scoping remains

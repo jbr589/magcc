@@ -57,7 +57,7 @@ requested by the setup. Actual vocabulary (see `packages/core`: `setupFeatureDem
 via `resolveEffort`), `capabilities` (tool allowlist), `access:readonly`,
 `access:path-scope`, `agent:mcp-binding` (`Agent.mcp` binding), `hooks`,
 `event:<session-start|prompt-submit|pre-tool|post-tool|stop|session-end>`, `mcp`,
-`memory:guardrails` (T1 always-loaded, IR-SPEC §8.3), `provenance-label` (header of an
+`hook:on-failure-block` (`on_failure = "block"`, IR-SPEC §7), `memory:guardrails` (T1 always-loaded, IR-SPEC §8.3), `provenance-label` (header of an
 inherited entry, IR-SPEC §11bis.11; one request per inherited agent, command, hook or guardrail,
 see rule R4), and `option:<k>` for each emission
 option `k` that the target renders (IR-SPEC §9; e.g. `option:packages` on the pi side). A backend
@@ -142,7 +142,7 @@ Summary of the capability matrix ([`IR-SPEC.md`](IR-SPEC.md) §11). ✅ native �
 |---|---|---|---|---|---|
 | `effort` (§5.1 IR-SPEC) | ✅ (`effort` field, agent AND command) | ❌ (loss, `WARN` — no neutral effort field on the opencode side) | ◑ (agent only, via `thinking:`; command → dedicated `WARN`) | ✅ (`output_config.effort`) | ✅ (agent's model config) |
 | read-only `access` | ◑ (via tool allowlist) | ✅ | ◑ (via tool allowlist, same pattern as claude-code) | ◑ (policy) | ◑ |
-| fine path-scope `access` | ◑ (→ global hook) | ✅ | ◑ (→ global hook) | ◑ | ❌ |
+| fine path-scope `access` | ◑ (→ global hook) | ◑ (editing tools only, `WARN`) | ◑ (→ global hook) | ◑ | ❌ |
 | Hooks | ✅ | ✅ (JS wrapper) | ✅ (TS extension, spawns node) | ✅ (callback) | ❌ |
 | MCP `stdio` | ✅ | ✅ | ❌ (absent in V1, `WARN`) | ✅ | ❌ |
 | Arg `default` | ◑ (loss) | ◑ (loss) | ✅ (native — the only target without a loss) | ✅ | ✅ |

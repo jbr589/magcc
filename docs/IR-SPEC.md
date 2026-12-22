@@ -151,7 +151,9 @@ standard = "medium"
 deep     = "high"
 apex     = "xhigh"
 
-# github-copilot provider (used by the opencode emitter): NO opus available.
+# github-copilot provider (used by the opencode emitter when the policy declares NO `[tiers.openai]`
+# table; a policy that declares `[tiers.openai]` — bare ids, the emitter prefixes `openai/` — is
+# resolved against `openai` instead): NO opus available.
 [tiers.github-copilot]
 fast     = "github-copilot/claude-haiku-4.5"
 standard = "github-copilot/claude-sonnet-4.5"
@@ -315,8 +317,9 @@ review (blocking/major/minor severities), you never modify a file…
 > table (typo `serach`, unknown form) is **dropped at parse time** with a `WARN` — never
 > again a malformed `tools:`/`allowed-tools:` (a trailing `undefined` entry). The
 > `mcp:<id>` form is translated to `mcp__<id>__*` on the Claude Code side. On the opencode side, the
-> `capabilities` allowlist is **not yet** rendered as a tool restriction → `WARN` at build time
-> (`capabilities` token absent from its `capabilities()`). On the pi side, `tools:` is emitted only
+> `capabilities` allowlist is **not** rendered as such → `WARN` at build time (`capabilities` token
+> absent from its `capabilities()`): a **read-only** agent is denied the shell, search and web tools it
+> does not name (§6.2), MCP and plugin tools stay open, and a command loses it. On the pi side, `tools:` is emitted only
 > for a **read-only** agent (same rule as Claude Code, §6.2); a `web`
 > or `mcp:<id>` capability is silently absent from the rendered allowlist (no pi
 > carrier, and never an `undefined` token that would pollute it). The agent field `mcp: [<id>]`
@@ -330,8 +333,8 @@ a *declarative per-subagent* equivalent. IR mapping:
 
 | `access` case | opencode | Claude Code | pi | Agent SDK |
 |---|---|---|---|---|
-| `write/edit: []` (read-only) | `permission: { write: deny, edit: deny }` (**lossless**) | **recoverable**: `Write`/`Edit` are omitted from `tools:` (**Bash kept**) → the agent *cannot* write, but keeps `git diff`/grep for reading | **recoverable**, same pattern as Claude Code: `tools:` omits `write`/`edit` (**`bash` kept**) | `permission_policy` per toolset (partial); or restricted tool allowlist |
-| fine scoping (`edit: ["docs/**"]`) | native map `permission: { edit: { "docs/**": allow, "*": deny } }` (**lossless** on `edit`) | **loss**: no per-agent path scope → `WARN` + global `path-guard` hook fallback. **NO** `tools:` (full access, degraded) | **loss**: the `pi -p` spawn has no path-scope option → dedicated `WARN` + same V-next mitigation (global `path-guard` hook) | same loss → policy/hook |
+| `write/edit: []` (read-only) | `permission:` denies `write`, `edit`, the shell, search and web tools the `capabilities` do not name, and the tools that act on their own (subagents, scheduled commands, Code Mode, worktrees, sessions, browser, classification, media generation, experimental artifacts and machines). Skills, questions, MCP and plugin tools stay open. **Denials only**, unless `read` is scoped: an agent's rules come after the user's own, so an `allow` would lift a denial the user configured. No usable capability → floored to `read` + `WARN` | **recoverable**: `Write`/`Edit` are omitted from `tools:` (**Bash kept**) → the agent *cannot* write, but keeps `git diff`/grep for reading | **recoverable**, same pattern as Claude Code: `tools:` omits `write`/`edit` (**`bash` kept**) | `permission_policy` per toolset (partial); or restricted tool allowlist |
+| fine scoping (`edit: ["docs/**"]`) | native map `permission: { edit: { "*": deny, "docs/**": allow } }`, on the **editing tools only**: the shell and the subagents are not limited by it → `WARN`. `write` and `edit` are one action in opencode 2.x: two different lists are reduced to their common patterns + `WARN`. The patterns are `allow` rules: inside the scope they lift the user's own denials. A pattern that starts with `*` is kept inside the project. A `read` scope binds the read tool only (`WARN`: searching is not limited) and denies the `.env` files, unless a pattern that does not start with a wildcard names them | **loss**: no per-agent path scope → `WARN` + global `path-guard` hook fallback. **NO** `tools:` (full access, degraded) | **loss**: the `pi -p` spawn has no path-scope option → dedicated `WARN` + same V-next mitigation (global `path-guard` hook) | same loss → policy/hook |
 | `write: ["**"]` (permissive) | (block omitted = allow by default) | no `tools:` (all tools) | no `tools:` (all tools) | full toolset |
 
 > Central insight (validated by dogfooding): **the "read-only" case can be
@@ -340,8 +343,8 @@ a *declarative per-subagent* equivalent. IR mapping:
 > `tools:` is emitted **only** to restrict (read-only); an agent with full access
 > or fine scope emits **no** `tools:` (all tools). Fine path scoping is
 > intrinsically opencode-only on the *write* side → degraded to a global `path-guard` hook +
-> `WARN`. Note: on the opencode side, the fine scope is *lossless on `edit`*; per-path
-> creation (`write`) remains to be confirmed. This is a **documented** loss (P2).
+> `WARN`. Note: on the opencode side, the fine scope covers creation (`write`) and edition, but not
+> what the shell or a subagent writes. This is a **documented** loss (P2).
 > **pi** takes exactly the Claude Code pattern (fallback `tools:` allowlist, never a
 > native path scope) — but the stakes are more structural there: pi has **no** native
 > permission system, so the emitted hooks (§7) remain the **only** real safety net for a
@@ -373,7 +376,15 @@ event       = "pre-tool"          # neutral event vocabulary (§7.1)
 match       = ["write", "edit"]   # neutral tool selectors
 impl        = "impl/check-encoding.mjs"
 contract    = "block-on-exit-2"   # 0 = allows, 2 = blocks (stderr reported back)
+on_failure  = "block"             # optional: a hook that cannot run blocks too (guards only)
 ```
+
+`on_failure` has a closed vocabulary, `block` (any other value is dropped with a `WARN`). Without it,
+on Claude Code, a hook that gives no verdict (missing script, crash, timeout) lets the action through. Keep it for the
+hooks that guard something: on a sensor, a failure would block the work for nothing. Claude Code
+renders it as `"onFailure": "block"` (2.1.295 or later) and can block only `pre-tool` and
+`prompt-submit`; on another event the build warns. opencode and pi do not render it → `WARN`
+(`hook:on-failure-block` token).
 
 ### 7.1 Neutral event vocabulary → backend events
 
@@ -492,6 +503,9 @@ forces trust; any mitigation (outside the IR) and the residual risk are accepted
   or suggests porting the guardrail to a custom tool. Documented total loss.
 
 ### 7.3 Contract of the `.mjs` body
+
+opencode cannot load a hook whose body does not export `evaluate`, and says so only in its log: the
+build warns when it sees no such export in the text of the body.
 
 The `impl/<id>.mjs` file is an ES module **with no external dependency** (no bash,
 no `jq`, no coreutils) that exposes two exports:
@@ -1013,9 +1027,9 @@ on the trio produces a bit-for-bit identical output). `setupFeatureDemands`/`cap
 | Agent: name/description/prompt | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Agent: `tier` → model | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Agent/command: `effort` (§5.1) | ✅ | ❌ (loss, `WARN`) | ◑ (agent only, via `thinking:`; command → dedicated `WARN`, §8.1) | ✅ (`output_config.effort`) | ✅ (agent's model config) |
-| Agent: `capabilities` (allowlist) | ✅ | ✅ | ✅ | ✅ | ◑ |
+| Agent: `capabilities` (allowlist of a read-only agent, §6.2) | ✅ | ◑ (built-in tools only, `WARN`) | ✅ | ✅ | ◑ |
 | read-only `access` | ◑ (via tools) | ✅ | ◑ (via tools, same pattern as Claude Code) | ◑ (policy) | ◑ |
-| fine path-scope `access` | ◑ (→ global hook) | ✅ | ◑ (→ global hook) | ◑ | ❌ |
+| fine path-scope `access` | ◑ (→ global hook) | ◑ (editing tools only, `WARN`) | ◑ (→ global hook) | ◑ | ❌ |
 | `extends` inheritance | ✅ (resolved at build) | ✅ (resolved at build) | ✅ (resolved at build) | ✅ (resolved at build) | ✅ |
 | Composition base ⊕ overlay (§11bis) | ✅ (resolved at build) | ✅ (resolved at build) | ✅ (resolved at build) | ✅ (resolved at build) | ✅ |
 | Hooks (pre/post-tool…) | ✅ | ✅ (JS wrapper) | ✅ (`.mjs` wrapper — blocking lever varies per event, §7.1/§7.2) | ✅ (callback) | ❌ |

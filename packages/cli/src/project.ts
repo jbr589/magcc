@@ -18,7 +18,7 @@
 import { readdirSync, readFileSync, writeFileSync, mkdirSync, existsSync, rmSync, statSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { join, dirname, resolve, relative, basename, extname, isAbsolute, sep } from 'node:path';
-import { parse as parseToml, stringify as stringifyToml } from 'smol-toml';
+import { parse as parseToml } from 'smol-toml';
 import {
   parseAgent, parseCommand, parsePolicy, parseHook, parseMcp, parsePipeline,
   parseGuardrail, parseMemory, resolveMemoryKnowledge,
@@ -126,21 +126,10 @@ function loadCommands(dir: string): Command[] {
  * without a body no longer blocks anything, and the opencode plugin crashes on import; we
  * report it instead of silently losing it).
  */
-function loadHooks(dir: string, legacyVendor: boolean): Hook[] {
+function loadHooks(dir: string): Hook[] {
   if (!existsSync(dir)) return [];
   return loadEntities(dir, '.toml', (f, fallbackId) => {
-    let source = readSource(join(dir, f));
-    // The pinned base predates the closed match vocabulary. Migrate just its two adopted
-    // declarations until the upstream base uses neutral selectors; keep the vendor tree intact.
-    const legacy = legacyVendor ? VENDOR_HOOK_MATCH.get(f) : undefined;
-    if (legacy) {
-      const declaration = parseToml(source);
-      if (Array.isArray(declaration.match) && declaration.match.includes(legacy[0])) {
-        declaration.match = declaration.match.map((selector) => selector === legacy[0] ? legacy[1] : selector);
-        console.warn(`WARN: vendored hook "${f}": legacy match "${legacy[0]}" → "${legacy[1]}".`);
-        source = stringifyToml(declaration);
-      }
-    }
+    const source = readSource(join(dir, f));
     // The parsed hook id is validated first, so it is safe to build the `impl/` path from.
     const hook = parseHook(source, fallbackId, KNOWN_EMITTER_IDS);
     const { id: hookId } = hook;
@@ -158,11 +147,6 @@ function loadHooks(dir: string, legacyVendor: boolean): Hook[] {
     return hook;
   });
 }
-
-const VENDOR_HOOK_MATCH = new Map([
-  ['agent-budget-guard.toml', ['Agent', 'launch-agent']],
-  ['plan-skill-detect.toml', ['Skill', 'invoke-skill']],
-]);
 
 /**
  * Loads the shared Node libraries `setup/hooks/impl/lib/*.mjs` (sourced by several hooks).
@@ -231,7 +215,7 @@ function loadMemory(dir: string): Memory | undefined {
  * for the overlay of the composed pipeline (never for the non-composed case, where that same
  * directory IS the single setup and `model-policy.toml` stays required).
  */
-function loadSetupRaw(SETUP: string, opts: { policyOptional?: boolean; legacyVendor?: boolean } = {}): SetupRaw {
+function loadSetupRaw(SETUP: string, opts: { policyOptional?: boolean } = {}): SetupRaw {
   const policyPath = join(SETUP, 'model-policy.toml');
   const policy: ModelPolicy = (!opts.policyOptional || existsSync(policyPath))
     ? parsePolicy(readSource(policyPath)) // missing + not optional → ENOENT (current behaviour)
@@ -242,7 +226,7 @@ function loadSetupRaw(SETUP: string, opts: { policyOptional?: boolean; legacyVen
     .sort((a, b) => a.id.localeCompare(b.id));
   const commands = loadCommands(join(SETUP, 'commands'))
     .sort((a, b) => a.id.localeCompare(b.id));
-  const hooks = loadHooks(join(SETUP, 'hooks'), opts.legacyVendor ?? false)
+  const hooks = loadHooks(join(SETUP, 'hooks'))
     .sort((a, b) => a.id.localeCompare(b.id));
   const hookLibs = loadHookLibs(join(SETUP, 'hooks'))
     .sort((a, b) => a.name.localeCompare(b.name));
@@ -596,9 +580,7 @@ export function resolveProjectSetup(dir: string): {
   let raw: SetupRaw;
   let ownGuardrails: Guardrail[];
   if (manifest?.extendsDir) {
-    const rawBase = loadSetupRaw(manifest.extendsDir, {
-      legacyVendor: manifest.extendsDir === resolve(dir, 'vendor/jbr-orchestrator/setup'),
-    });
+    const rawBase = loadSetupRaw(manifest.extendsDir);
     const rawOverlay = loadSetupRaw(overlayDir, { policyOptional: true });
     ownGuardrails = rawOverlay.memory?.guardrails ?? [];
     // Layering mode (IR-SPEC §11bis.10): only when `[setup] exclude` or `overrides` is present AND valid.

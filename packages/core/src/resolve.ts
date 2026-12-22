@@ -217,6 +217,8 @@ export function setupFeatureDemands(setup: Setup): FeatureDemand[] {
     demands.push({ feature: `event:${h.event}`, source, targets: h.targets });
     for (const feature of hookMatchFeatures(h.match))
       demands.push({ feature, source, targets: h.targets, detail: 'hook skipped on this target' });
+    if (h.onFailure === 'block')
+      demands.push({ feature: 'hook:on-failure-block', source, targets: h.targets, detail: 'a hook that cannot run lets the action through' });
   }
   for (const s of setup.mcp ?? [])
     demands.push({ feature: 'mcp', source: `MCP server "${s.id}"` });

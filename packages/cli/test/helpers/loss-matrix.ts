@@ -37,6 +37,7 @@ export const FEATURE_LABELS: Array<[token: string, label: string]> = [
   ['hook:match:enter-worktree', 'Hook selector `enter-worktree`'],
   ['hook:match:invoke-skill', 'Hook selector `invoke-skill`'],
   ['hook:match:launch-agent', 'Hook selector `launch-agent`'],
+  ['hook:on-failure-block', 'Hook `on_failure = "block"` (a hook that cannot run blocks the action)'],
   ['memory:guardrails', 'Always-loaded guardrails'],
   ['option:packages', 'Emission option `packages` (extension packages)'],
   ['provenance-label', 'Provenance label in the header of inherited entries'],
@@ -59,7 +60,7 @@ export function demandedTokens(): Set<string> {
       .map((event) => ({
         id: event, description: event, event,
         match: event === 'post-tool' ? ['ask-user', 'enter-worktree', 'invoke-skill', 'launch-agent'] : [],
-        contract: 'block-on-exit-2', impl: '',
+        contract: 'block-on-exit-2', impl: '', ...(event === 'pre-tool' ? { onFailure: 'block' } : {}),
       })),
     mcp: [{ id: 'm' } as never],
     memory: { guardrails: [{ id: 'g', body: '' } as never] },

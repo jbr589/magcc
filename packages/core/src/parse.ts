@@ -435,6 +435,13 @@ function validateHookMatch(raw: unknown, owner: string): HookSelector[] | null {
   return selectors;
 }
 
+/** `on_failure` of a hook (closed vocabulary: `block`): absent → false; any other value → WARN + dropped. */
+function isOnFailureBlock(raw: unknown, owner: string): boolean {
+  if (raw === undefined || raw === 'block') return raw === 'block';
+  console.warn(`WARN: ${owner}: on_failure ${JSON.stringify(raw)} outside the vocabulary (block) → dropped, a hook that cannot run does not block.`);
+  return false;
+}
+
 /**
  * Parses a hook declaration (`hooks/<id>.toml`). The CLI fills in `impl` from the
  * sibling `.mjs`. Match selectors and known targets are validated here; the
@@ -444,12 +451,15 @@ export function parseHook(toml: string, fallbackId: string, knownTargets?: Itera
   const t = (parseToml(toml) ?? {}) as Record<string, unknown>;
   const id = validateEntityId(t.id, fallbackId, 'hook');
   const requires = validateDepRefs(t.requires, `hook "${id}"`);
+  for (const key of ['onFailure', 'on-failure'])
+    if (key in t) console.warn(`WARN: hook "${id}": unknown key "${key}" → ignored, the field is on_failure.`);
   return {
     id,
     description: (t.description as string) ?? '',
     event: validateHookEvent(t.event, `hook "${id}"`),
     match: validateHookMatch(t.match, `hook "${id}"`),
     contract: (t.contract as string) ?? 'block-on-exit-2',
+    ...(isOnFailureBlock(t.on_failure, `hook "${id}"`) ? { onFailure: 'block' as const } : {}),
     impl: '',
     targets: validateHookTargets(t.targets, `hook "${id}"`, knownTargets),
     ...(requires.length ? { requires } : {}),

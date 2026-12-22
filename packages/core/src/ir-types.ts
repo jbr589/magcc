@@ -120,6 +120,12 @@ export interface Hook {
   match: HookSelector[] | null;
   /** Blocking contract (V1: "block-on-exit-2" — exit 2 blocks, stderr is surfaced). */
   contract: string;
+  /**
+   * `block`: the action is refused when the hook cannot give its verdict (missing script, crash,
+   * timeout). Absent = the default of the target, usually to let the action go ahead. For the hooks
+   * that guard something, not for sensors.
+   */
+  onFailure?: 'block';
   /** Canonical JS/Node content (`.mjs`), filled in by the CLI (not a path). */
   impl: string;
   /**

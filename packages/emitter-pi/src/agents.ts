@@ -104,8 +104,16 @@ function piAgentFile(setup: Setup, a: Agent): EmittedFile {
   if (model) fm.push(`model: ${model}`);
   if (effort) fm.push(`thinking: ${effort}`);
   if (isReadOnly(a)) {
-    const tools = piToolsForCapabilities(effectiveCapabilities(a));
-    if (tools.length) fm.push(`tools: ${tools.join(', ')}`);
+    let tools = piToolsForCapabilities(effectiveCapabilities(a));
+    if (!tools.length) {
+      // An omitted `tools:` line means FULL access: never leave a read-only agent there.
+      tools = piToolsForCapabilities(['read']);
+      console.warn(
+        `WARN: target "pi": agent "${a.id}": read-only agent whose capabilities resolve to no pi tool ` +
+        `→ allowlist floored to "${tools.join(', ')}" (an empty allowlist would grant full access).`,
+      );
+    }
+    fm.push(`tools: ${tools.join(', ')}`);
   }
   fm.push('---');
 

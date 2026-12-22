@@ -94,6 +94,10 @@ function nodeBodyWithHeader(impl: string, id: string, provenance?: Record<string
 /** Builds the `hooks` block of settings.json (per event, canonical order). */
 function claudeHooksBlock(hooks: (Hook & { match: HookSelector[] })[]): Record<string, unknown[]> {
   const block: Record<string, unknown[]> = {};
+  for (const h of hooks) {
+    if (h.onFailure === 'block' && h.event !== 'pre-tool' && h.event !== 'prompt-submit')
+      console.warn(`WARN: hook "${h.id}": on_failure = "block" cannot stop anything on the event "${h.event}" (only pre-tool and prompt-submit can be blocked).`);
+  }
   for (const ev of HOOK_EVENT_ORDER) {
     const forEvent = hooks.filter((h) => h.event === ev);
     if (!forEvent.length) continue;
@@ -125,6 +129,8 @@ function claudeHooksBlock(hooks: (Hook & { match: HookSelector[] })[]): Record<s
         // exits 0, exactly the fail-open we are trying to avoid. It therefore first requires
         // a declared version floor; left for a later version.
         command: `node "\${CLAUDE_PROJECT_DIR}/.claude/hooks/${h.id}.mjs"`,
+        // Without it, a missing script, a crash or a timeout lets the action through (Claude Code ≥ 2.1.295).
+        ...(h.onFailure === 'block' ? { onFailure: 'block' } : {}),
       }];
       return entry;
     });
@@ -251,6 +257,7 @@ export const claudeEmitter: Emitter = {
   // `CLAUDE.md` → 0 WARNs on this target.
   // `effort` (§5.1): native `effort` frontmatter field (agent AND command),
   // overrides the session effort → 0 WARNs on this target.
+  // `hook:on-failure-block` (§7): native `onFailure` field of a command hook.
   // `provenance-label` (IR-SPEC §11bis.11): the "generated" header of an INHERITED entry names the
   // declared label of its base (agents, commands, hook bodies, CLAUDE.md + per-guardrail marker)
   // → 0 WARNs on this target.
@@ -258,7 +265,7 @@ export const claudeEmitter: Emitter = {
     'agent', 'command', 'tier', 'capabilities', 'access:readonly',
     'hooks', 'event:session-start', 'event:prompt-submit', 'event:pre-tool',
     'event:post-tool', 'event:stop', 'event:session-end', 'mcp', 'memory:guardrails',
-    'effort', 'provenance-label', ...HOOK_MATCH_FEATURES,
+    'effort', 'provenance-label', 'hook:on-failure-block', ...HOOK_MATCH_FEATURES,
   ]),
 
   emit(setup: Setup): EmittedFile[] {
@@ -272,12 +279,21 @@ export const claudeEmitter: Emitter = {
       if (effort) fm.push(`effort: ${effort}`);
       // Claude Code has no per-agent permissions: the ONLY restriction that can
       // be rendered is "read-only", via a `tools:` allowlist (write/edit
-      // removed, Bash kept). An agent with full access OR a fine-grained path scope
+      // removed, Bash kept; an empty resolved allowlist is floored to Read + WARN).
+      // An agent with full access OR a fine-grained path scope
       // does NOT emit `tools:` (all tools; the fine scope is degraded → §6.2,
       // mitigated by a global path-guard hook).
       if (isReadOnly(a)) {
-        const tools = claudeToolsForCapabilities(effectiveCapabilities(a));
-        if (tools.length) fm.push(`tools: ${tools.join(', ')}`);
+        let tools = claudeToolsForCapabilities(effectiveCapabilities(a));
+        if (!tools.length) {
+          // An omitted `tools:` line means FULL access: never leave a read-only agent there.
+          tools = claudeToolsForCapabilities(['read']);
+          console.warn(
+            `WARN: agent "${a.id}": read-only agent whose capabilities resolve to no Claude Code tool ` +
+            `→ allowlist floored to "${tools.join(', ')}" (an empty allowlist would grant full access).`,
+          );
+        }
+        fm.push(`tools: ${tools.join(', ')}`);
       }
       fm.push('---');
       return {

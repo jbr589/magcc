@@ -77,18 +77,29 @@ test('claude: agent with a fine-grained path scope → NO tools + WARN (degraded
 });
 
 // ── opencodePermission projects access onto the real permission object ────────
-test('opencodePermission: read-only → { write: deny, edit: deny }', () => {
-  expect(opencodePermission(parseAgent(RO, 'r'))).toEqual({ write: 'deny', edit: 'deny' });
+test('opencodePermission: read-only → the built-in tools outside its capabilities are denied', () => {
+  expect(opencodePermission(parseAgent(RO, 'r'))).toEqual({
+    write: 'deny', edit: 'deny', webfetch: 'deny', websearch: 'deny', task: 'deny', 'automation*': 'deny',
+    execute: 'deny', 'opencode_worktree_*': 'deny', 'opencode_session_*': 'deny', browser: 'deny', 'browser_*': 'deny', classify: 'deny', 'generate_*': 'deny',
+    cd: 'deny', 'machine_*': 'deny', 'opencode_artifact_*': 'deny',
+  });
+});
+
+test('opencodePermission: read-only → denials only, never an allow that would lift a rule of the user', () => {
+  for (const caps of ['[read]', '[read, search, shell, web]', '[]']) {
+    const perm = opencodePermission(parseAgent(RO.replace(/capabilities: .*/, `capabilities: ${caps}`), 'r'))!;
+    expect(new Set(Object.values(perm))).toEqual(new Set(['deny']));
+  }
 });
 
 test('opencodePermission: full access → undefined (nothing to restrict)', () => {
   expect(opencodePermission(parseAgent(FULL, 'e'))).toBeUndefined();
 });
 
-test('opencodePermission: fine-grained scope → map { pattern: allow, …, "*": deny } (deny last)', () => {
+test('opencodePermission: fine-grained scope → map { "*": deny, pattern: allow, … } (deny FIRST, the last matching rule wins)', () => {
   const perm = opencodePermission(parseAgent(SCOPED, 'm'))!;
-  expect(perm.edit).toEqual({ '**/db/changelog/**': 'allow', '**/entity/**.java': 'allow', '*': 'deny' });
-  expect(Object.keys(perm.edit as object).at(-1)).toBe('*');
+  expect(perm.edit).toEqual({ '**/db/changelog/**': 'allow', '**/entity/**.java': 'allow', '*': 'deny', '/*': 'deny', '?:/*': 'deny' });
+  expect(Object.keys(perm.edit as object)[0]).toBe('*');
 });
 
 test('opencode: scoped agent → frontmatter carries the permission block in YAML', () => {
@@ -125,10 +136,10 @@ test('opencodePermission: read: [] → { read: deny } (total deny on read)', () 
   expect(opencodePermission(parseAgent(DENY_READ, 'r'))).toEqual({ read: 'deny' });
 });
 
-test('opencodePermission: scoped read → map { pattern: allow, …, "*": deny } (as for write/edit)', () => {
+test('opencodePermission: scoped read → map { "*": deny, pattern: allow, … } (as for write/edit)', () => {
   const perm = opencodePermission(parseAgent(SCOPED_READ, 's'))!;
-  expect(perm.read).toEqual({ 'docs/**': 'allow', 'README.md': 'allow', '*': 'deny' });
-  expect(Object.keys(perm.read as object).at(-1)).toBe('*');
+  expect(perm.read).toEqual({ 'docs/**': 'allow', 'README.md': 'allow', '*': 'deny', '*.env': 'deny', '*.env.*': 'deny' });
+  expect(Object.keys(perm.read as object)[0]).toBe('*');
 });
 
 test('opencode: read-scoped agent → frontmatter carries the permission.read block in YAML', () => {

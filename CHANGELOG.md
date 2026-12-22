@@ -4,6 +4,53 @@ All notable changes to `@jbr589/magcc` are documented here. The project follows
 Semantic Versioning; while the version is `0.x`, a breaking change to the
 IR format or to the CLI bumps the minor version and a fix bumps the patch version.
 
+## [0.4.2] - 2026-12-22
+
+Run `build` again after the upgrade: the opencode agents that restrict something are rewritten, and
+until then `check` reports the drift.
+
+### Security
+
+- opencode: a read-only agent could still run commands. Only `write` and `edit` were denied, so the
+  shell stayed open even when `capabilities` did not list it. It is now denied the shell, search and
+  web tools that its `capabilities` do not name, and the tools that act on their own: subagents, scheduled
+  commands, Code Mode, worktrees, sessions, browser, classification, media generation, and the
+  experimental artifacts and machines. Skills,
+  questions, MCP and plugin tools stay open (the `WARN` on `capabilities` stays). A read-only agent that
+  relied on a tool it did not declare loses it: declare `shell`, `search` or `web`. Without Code Mode,
+  opencode lists the MCP tools directly, which takes more context.
+- opencode: the build now warns when the body of a hook has no visible `evaluate` export. opencode
+  refuses such a plugin and writes it to its log only, so a guard was absent without a word.
+- New optional hook field `on_failure = "block"`: a hook that cannot run (missing script, crash,
+  timeout) blocks the action instead of letting it through. Rendered as `"onFailure": "block"` on
+  Claude Code, which needs version 2.1.295 or later; opencode and pi do not render it and the build
+  reports it. Without the field, nothing changes.
+- Claude Code and pi: a read-only agent whose `capabilities` resolve to no tool was emitted without a
+  `tools:` line, which means full access. It is now limited to reading, with a `WARN`.
+
+### Fixed
+
+- opencode: an agent with a path scope could not write at all, not even inside its scope. The rules
+  ended with `"*": deny` and opencode applies the last rule that matches; the broad deny now comes
+  first. The patterns of a scope are `allow` rules, and opencode applies the rules of an agent after your
+  own: inside its scope, an agent also gets the paths that your global configuration denies. A `read`
+  scope denies the `.env` files, unless a pattern that does not start with a wildcard names them.
+- opencode: `write` and `edit` are one permission there. When an agent declares two different lists,
+  only the common patterns are allowed, with a `WARN`; the pattern `"*"` alone is dropped with a `WARN`,
+  because opencode would read it as "every path".
+
+### Changed
+
+- opencode: when the model policy declares a `[tiers.openai]` table, agents and commands resolve their
+  tier there, as `openai/<id>`. Without that table, `github-copilot` is used as before.
+- The CLI no longer rewrites the old `Agent` and `Skill` matchers of a base vendored under
+  `vendor/jbr-orchestrator`: update that base to a version that uses the neutral selectors.
+- opencode: a `WARN` says, for each agent with a path scope, that the scope binds the editing tools
+  only: the shell and the subagents are not limited by it. The documentation called this case lossless.
+  Other new `WARN`s: a `read` scope does not limit searching, and a scope on one of `write` and `edit`
+  limits the other too.
+- A hook descriptor that spells the new field `onFailure` or `on-failure` gets a `WARN`.
+
 ## [0.4.1] - 2026-12-18
 
 ### Changed

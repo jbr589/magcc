@@ -2,7 +2,8 @@
 // .opencode/command/*.md
 //
 // opencode specifics: model = a concrete "provider/model" (resolved from
-// model-policy for the github-copilot provider, with a fallback); per-agent
+// model-policy for the `openai` provider when the policy declares it, else the legacy
+// github-copilot one, with a fallback); per-agent
 // permissions are NATIVE (`permission:` block), unlike Claude Code.
 // Commands (§8.1): opencode has NO `${input:name}` syntax — only
 // `$ARGUMENTS` (the whole string) and the positionals `$1..$n` are supported
@@ -13,12 +14,32 @@
 import {
   type Emitter, type Setup, type EmittedFile, type Command, type Hook, type HookLib,
   type McpServer, type HookEvent, type HookSelector, type Memory,
-  resolveModel, opencodePermission, generatedHeaderFor, provenanceSource, guardrailsSource, yamlString,
+  resolveModel, namesEnvFile, opencodePermission, isReadOnly, effectiveCapabilities, type Agent, generatedHeaderFor, provenanceSource, guardrailsSource, yamlString,
   OPENCODE_EVENTS, opencodeMatchTools, supportsHookMatch, renderGuardrailsBody,
   translateCommandBody,
 } from '@jbr589/core';
 
-const PROVIDER = 'github-copilot';
+// Legacy provider, kept as the default so that policies without an `openai` table
+// (public examples, fixtures) keep their output bit for bit.
+const LEGACY_PROVIDER = 'github-copilot';
+// Preferred provider: a policy that declares `[tiers.openai]` has its opencode agents/commands
+// resolved there (the github-copilot catalogue is gone from `opencode models`).
+const PREFERRED_PROVIDER = 'openai';
+
+/** Provider the opencode target resolves tiers against, decided by the policy. */
+export function opencodeProvider(policy: Setup['policy']): string {
+  return policy.tiers?.[PREFERRED_PROVIDER] ? PREFERRED_PROVIDER : LEGACY_PROVIDER;
+}
+
+/**
+ * Concrete opencode model id (`provider/model`). Policy ids of the legacy provider already carry
+ * the prefix; the `openai` rows are bare (the session launcher prefixes them the same way).
+ */
+export function opencodeModel(policy: Setup['policy'], tier: Parameters<typeof resolveModel>[2]): string {
+  const provider = opencodeProvider(policy);
+  const id = resolveModel(policy, provider, tier);
+  return id === 'inherit' || id.includes('/') ? id : `${provider}/${id}`;
+}
 
 /** Hook emitted by this target (targets absent = all, otherwise it must contain the id). */
 function targetsOpencode(h: Hook): boolean {
@@ -28,12 +49,13 @@ function targetsOpencode(h: Hook): boolean {
 /**
  * Renders opencode's `permission` object as frontmatter YAML lines (the real
  * `AgentConfig.permission` schema). Values: `"deny"` (scalar) or a map
- * `{ glob: action }` (globs are quoted). 2-space indentation, deterministic
- * order (given by `opencodePermission`: read→write→edit).
+ * `{ glob: action }` (globs are quoted, and so is a wildcard key: a bare `*` is a YAML alias).
+ * 2-space indentation; the order comes from `opencodePermission` and matters (last match wins).
  */
 function renderPermissionYaml(perm: Record<string, unknown>): string[] {
   const lines = ['permission:'];
-  for (const [tool, val] of Object.entries(perm)) {
+  for (const [name, val] of Object.entries(perm)) {
+    const tool = name.includes('*') ? JSON.stringify(name) : name;
     if (typeof val === 'string') {
       lines.push(`  ${tool}: ${val}`);
     } else {
@@ -43,6 +65,50 @@ function renderPermissionYaml(perm: Record<string, unknown>): string[] {
     }
   }
   return lines;
+}
+
+/** Losses of an agent's `access` on opencode that the permission block cannot carry (one WARN each). */
+function warnAccess(a: Agent): void {
+  const warn = (m: string) => console.warn(`WARN: agent "${a.id}": ${m}`);
+  const restricts = (paths: string[] | undefined): paths is string[] =>
+    Array.isArray(paths) && !(paths.length === 1 && paths[0] === '**');
+  const caps = effectiveCapabilities(a);
+  if (restricts(a.access?.read) && (!isReadOnly(a) || caps.includes('search') || caps.includes('shell')))
+    warn('the read scope binds the read tool of opencode only: searching and the shell can still show other files (partial loss).');
+  if (restricts(a.access?.read))
+    for (const p of a.access.read.filter((p) => /^[*?]/.test(p) && namesEnvFile(p)))
+      warn(`the read scope denies the .env files, and "${p}" cannot reopen them: it starts with a wildcard, which would also match outside the project → name their folder.`);
+  if ((['read', 'write', 'edit'] as const).some((k) => a.access?.[k]?.includes('*')))
+    warn('the pattern "*" has no equivalent in opencode, where it matches every path → dropped (denied).');
+  if (isReadOnly(a)) {
+    if (!caps.length)
+      warn('read-only agent whose capabilities resolve to no opencode tool → floored to "read".');
+    return;
+  }
+  const narrow = (['write', 'edit'] as const).filter((k) => restricts(a.access?.[k]));
+  if (!narrow.length) return;
+  warn(
+    `the path scope on ${narrow.join('/')} binds the editing tools of opencode only: ` +
+    `the shell, and the subagents this agent can launch, are not limited by it (partial loss).`,
+  );
+  const [write, edit] = [a.access?.write ?? [], a.access?.edit ?? []];
+  if (narrow.length === 1)
+    warn(`opencode has one edit permission for write and edit → the scope on ${narrow[0]} also limits ${narrow[0] === 'edit' ? 'write' : 'edit'}.`);
+  else if (write.length !== edit.length || write.some((p) => !edit.includes(p)))
+    warn('write and edit declare different scopes, but opencode has one edit permission for both → ' + (write.some((p) => edit.includes(p))
+      ? 'only their common patterns are allowed.' : 'they have no pattern in common, so every write is denied.'));
+}
+
+/**
+ * True if a hook body exports `evaluate` (IR-SPEC §7.3), which the emitted plugin imports: without it
+ * opencode refuses the plugin, and only its log says so. Read from the text, the build runs no hook:
+ * an unusual export (`export * from …`) is reported although it may work.
+ */
+function exportsEvaluate(impl: string): boolean {
+  const code = impl.replace(/^[ \t]*\/\*[\s\S]*?\*\//gm, '');
+  if (/(?:^|[;}])[ \t]*export\s+(?:(?:async\s+)?function\s*\*?|const|let|var)\s+evaluate\b(?!\$)/m.test(code)) return true;
+  return [...code.matchAll(/(?:^|[;}])[ \t]*export\s*\{([^}]*)\}/gm)]
+    .some(([, list]) => list.split(',').some((item) => item.trim().split(/\s+as\s+/).at(-1) === 'evaluate'));
 }
 
 /**
@@ -57,7 +123,7 @@ function opencodeCommand(setup: Setup, c: Command): EmittedFile {
   const prov = setup.provenance;
   const { body, legend, warnings } = translateCommandBody(c);
   for (const w of warnings) console.warn('WARN: ' + w);
-  const model = c.tier ? resolveModel(setup.policy, PROVIDER, c.tier) : 'inherit';
+  const model = c.tier ? opencodeModel(setup.policy, c.tier) : 'inherit';
 
   const fm = ['---', `description: ${yamlString(c.description)}`];
   if (model !== 'inherit') fm.push(`model: ${model}`);
@@ -270,6 +336,13 @@ function opencodeConfig(
     .sort((a, b) => a.id.localeCompare(b.id));
   const sortedMcp = [...mcp].sort((a, b) => a.id.localeCompare(b.id));
   const files: EmittedFile[] = [];
+  for (const h of sortedHooks) {
+    if (!exportsEvaluate(h.impl))
+      console.warn(
+        `WARN: hook "${h.id}": its body has no visible "evaluate" export → without one, opencode cannot load the plugin ` +
+        `and the hook NEVER runs there. Export evaluate(payload) (IR-SPEC §7.3), or leave opencode out of "targets".`,
+      );
+  }
   if (sortedHooks.length) {
     files.push(...sortedHooks.map((h) => ({
       path: `.opencode/hooks/${h.id}.mjs`,
@@ -293,7 +366,9 @@ export const opencodeEmitter: Emitter = {
   id: () => 'opencode',
   // Neutral tokens checked against setupFeatureDemands. opencode expresses access
   // natively (readonly AND path scope) and declares MCP servers. ABSENT:
-  //   · `capabilities`      → the tool allowlist is NOT translated → WARN;
+  //   · `capabilities`      → never an allowlist: a read-only agent is denied the tools of the
+  //                           capabilities it does not name, MCP and plugin tools stay open; lost on a command → WARN;
+  //   · `hook:on-failure-block` → a plugin that cannot load is skipped by opencode → WARN;
   //   · `event:stop`        → unsupported (§7.1 "—") → WARN+skip;
   //   · `event:session-end` → unsupported (§7.1 "—"), no opencode bus equivalent
   //                           → WARN+skip (same treatment as `event:stop`);
@@ -314,12 +389,13 @@ export const opencodeEmitter: Emitter = {
 
   emit(setup: Setup): EmittedFile[] {
     const agents = setup.agents.map((a) => {
-      const model = resolveModel(setup.policy, PROVIDER, a.tier);
+      const model = opencodeModel(setup.policy, a.tier);
       const fm = ['---', `description: ${yamlString(a.description)}`, 'mode: subagent'];
       if (model !== 'inherit') fm.push(`model: ${model}`);
-      // NATIVE per-agent permissions (real opencode schema): read-only OR a fine
-      // path scope, rendered from `access` (§6.2 — lossless on the opencode side
-      // for editing; see opencodePermission). Full access → no block.
+      // NATIVE per-agent permissions (real opencode schema): the tools denied to a
+      // read-only agent OR a fine path scope on the editing tools (§6.2, see
+      // opencodePermission). Full access → no block.
+      warnAccess(a);
       const perm = opencodePermission(a);
       if (perm) fm.push(...renderPermissionYaml(perm));
       fm.push('---');

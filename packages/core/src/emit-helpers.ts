@@ -138,8 +138,8 @@ export const CLAUDE_TOOLS: Record<BaseCapability, string[]> = {
 
 // `shell` maps to BOTH ids: opencode 2.5.1 maps its `bash` tool to the canonical id `shell`
 // (binary: `new Map([["bash","shell"],…])`), so a hook match must accept either spelling. The name
-// the plugin really receives in `input.tool` has NOT been observed on a real run. Only
-// `opencodeMatchTools` (hook matching) reads this table; no agent tool list is derived from it.
+// the plugin really receives in `input.tool` has NOT been observed on a real run. Read by
+// `opencodeMatchTools` (hook matching) and by `opencodePermission` (tools denied to a read-only agent).
 export const OPENCODE_TOOLS: Record<BaseCapability, string[]> = {
   read: ['read'], write: ['write'], edit: ['edit'],
   shell: ['bash', 'shell'], search: ['grep', 'glob'], web: ['webfetch', 'websearch'],
@@ -248,29 +248,78 @@ export function effectiveCapabilities(a: Agent): Capability[] {
   return a.capabilities.filter((c) => !denied.has(c));
 }
 
+/** True for a declared path list that restricts something (`["**"]` does not). */
+function isNarrow(paths: unknown): paths is string[] {
+  return Array.isArray(paths) && !(paths.length === 1 && paths[0] === '**');
+}
+
 /**
- * Projects the neutral `access` onto opencode's `permission` object (real schema
- * `AgentConfig.permission`: object keyed by tool, value `"allow"|"deny"|"ask"`
- * or map `{ "<glob>": action }`). Rules per key (read/write/edit):
- *   - not declared              → omitted (opencode default = allow)
- *   - `[]`                      → `"deny"` (total deny)
- *   - `["**"]`                  → omitted (permissive — default allow)
- *   - `[patterns…]`             → `{ "<pat>": "allow", …, "*": "deny" }` (fine scope)
- * Returns `undefined` if there is nothing to restrict (full access). Pure, deterministic:
- * the key order follows read→write→edit, the pattern order follows `access`.
+ * Path list → opencode rule. opencode applies the LAST matching rule, so the broad deny comes FIRST
+ * and the allowed patterns after it. `"*"` is left out: opencode reads it as "everything".
+ * A path outside the project is matched as an absolute path, and `*` matches `/`: the patterns that start
+ * with `*` are followed by a deny of the absolute paths, before the patterns that may name one.
+ */
+function opencodeScope(paths: string[]): string | Record<string, string> {
+  const patterns = paths.filter((p) => p !== '*');
+  if (!patterns.length) return 'deny';
+  const allow = (list: string[]) => Object.fromEntries(list.map((p) => [p, 'allow']));
+  const open = patterns.filter((p) => /^[*?]/.test(p));
+  return {
+    '*': 'deny',
+    ...allow(open),
+    ...(open.length ? { '/*': 'deny', '?:/*': 'deny' } : {}),
+    ...allow(patterns.filter((p) => !open.includes(p))),
+  };
+}
+
+/** True for a pattern whose last segment is a `.env` file (`.env`, `src/.env*`, `*.env.ts`). */
+export function namesEnvFile(pattern: string): boolean {
+  return /\.env([.*?][^/]*)?$/.test(pattern);
+}
+
+/**
+ * Tools of opencode that act without being named by any capability: subagents, scheduled commands, Code Mode
+ * (`execute`) and what it reaches, which opencode lists under these names once Code Mode is denied.
+ */
+const OPENCODE_ACTING_TOOLS = [
+  'task', 'automation*', 'execute', 'opencode_worktree_*', 'opencode_session_*', 'browser', 'browser_*', 'classify', 'generate_*',
+  'cd', 'machine_*', 'opencode_artifact_*', // experimental features, off by default
+];
+
+/**
+ * Projects an agent onto opencode's `permission` object (keyed by tool, value `"allow"|"deny"|"ask"`
+ * or map `{ "<glob>": action }`; the LAST matching rule wins, across keys and inside a map):
+ *   - read-only agent → the tools its effective capabilities do not name are denied, and so are
+ *     `OPENCODE_ACTING_TOOLS`. Denying `write`/`edit` alone would leave the shell. Denials ONLY:
+ *     opencode appends the rules of an agent to the user's own, so an `allow` (or a broad deny followed
+ *     by exceptions) would lift a denial the user configured. A path scope cannot avoid it: it needs `allow`.
+ *     MCP and plugin tools are therefore not limited (`capabilities` is not declared by the emitter).
+ *     No capability left → `read` is kept;
+ *   - `access.<key>` not declared or `["**"]` → omitted; `[]` → `"deny"`; `[patterns…]` → `opencodeScope`.
+ *     A `read` scope denies the `.env` files it does not name: its `allow` would lift opencode's own `ask`.
+ * opencode has ONE `edit` action behind `write` and `edit`: when both are narrow, both get the patterns
+ * they have in common, otherwise the later key would widen the earlier one.
+ * Returns `undefined` if there is nothing to restrict (full access). Pure, deterministic.
  */
 export function opencodePermission(a: Agent): Record<string, unknown> | undefined {
   const out: Record<string, unknown> = {};
-  const keys = ['read', 'write', 'edit'] as const;
-  for (const key of keys) {
-    const paths = a.access?.[key];
-    if (paths === undefined) continue;
-    if (paths.length === 0) { out[key] = 'deny'; continue; }
-    if (paths.length === 1 && paths[0] === '**') continue;
-    const map: Record<string, string> = {};
-    for (const p of paths) map[p] = 'allow';
-    map['*'] = 'deny';
-    out[key] = map;
+  if (isReadOnly(a)) {
+    const caps = effectiveCapabilities(a);
+    for (const [cap, tools] of Object.entries(OPENCODE_TOOLS))
+      if (!(caps.length ? caps : ['read']).includes(cap as BaseCapability)) for (const tool of tools) out[tool] = 'deny';
+    for (const tool of OPENCODE_ACTING_TOOLS) out[tool] = 'deny';
   }
+  const { read, write, edit } = a.access ?? {};
+  // Without the `read` capability a read-only agent is already denied: a scope must not reopen it.
+  if (isNarrow(read) && out.read !== 'deny') {
+    const named = read.filter(namesEnvFile);
+    const scope = opencodeScope(read.filter((p) => !named.includes(p)));
+    const rest = Object.fromEntries(named.filter((p) => !/^[*?]/.test(p)).map((p) => [p, 'allow']));
+    out.read = typeof scope === 'string' && !named.length ? scope
+      : { ...(typeof scope === 'string' ? { '*': scope } : scope), '*.env': 'deny', '*.env.*': 'deny', ...rest };
+  }
+  const common = isNarrow(write) && isNarrow(edit) ? write.filter((p) => edit.includes(p)) : undefined;
+  if (isNarrow(write)) out.write = opencodeScope(common ?? write);
+  if (isNarrow(edit)) out.edit = opencodeScope(common ?? edit);
   return Object.keys(out).length ? out : undefined;
 }

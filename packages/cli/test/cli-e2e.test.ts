@@ -199,13 +199,14 @@ test('cli build: Claude really restricts capabilities (allowed-tools:/tools:), o
   const claudeAgent = readFileSync(join(dir, '.claude', 'agents', 'reviewer.md'), 'utf8');
   expect(claudeAgent).toContain('tools: Read, Grep, Glob');
 
-  // opencode: the restriction is LOST — no allowed-tools, no tools:, and no
-  // trace of a scope on "read"/"search" in the emitted frontmatter.
+  // opencode: the allowlist is LOST — no allowed-tools, no tools:. The read-only agent is only
+  // denied the built-in tools it does not name.
   const opencodeCmd = readFileSync(join(dir, '.opencode', 'command', 'summarize.md'), 'utf8');
   expect(opencodeCmd).not.toContain('allowed-tools');
   expect(opencodeCmd).not.toContain('tools:');
   const opencodeAgent = readFileSync(join(dir, '.opencode', 'agent', 'reviewer.md'), 'utf8');
-  expect(opencodeAgent).not.toContain('allowed-tools');
+  expect(opencodeAgent).toContain('  bash: deny\n');
+  expect(opencodeAgent).not.toContain('allow');
 
   // The explicit-loss WARN must name BOTH sources — command AND agent.
   expect(r.stderr).toContain(

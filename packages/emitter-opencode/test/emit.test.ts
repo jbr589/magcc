@@ -152,11 +152,133 @@ access:
 ---
 body`;
 
-  test('read-only agent (empty write/edit) → permission: block with deny', () => {
-    const a = parseAgent(AGENT_READONLY, 'watcher');
-    const setup = emptySetup({ agents: [a] });
-    const [file] = opencodeEmitter.emit(setup);
-    expect(file.contents).toContain('permission:\n  write: deny\n  edit: deny');
+  // The effect opencode gives a permission block: its rules in order, the LAST match wins (documented,
+  // and read from `opencode debug agents` 2.5.1). `write` and `edit` are the same action there.
+  function effect(contents: string, action: string, resource: string): string {
+    const fm = Bun.YAML.parse(contents.split('---')[1]) as { permission?: Record<string, unknown> };
+    let result = 'allow';
+    for (const [key, value] of Object.entries(fm.permission ?? {})) {
+      const name = key === 'write' ? 'edit' : key === 'bash' ? 'shell' : key === 'task' ? 'subagent' : key;
+      const wild = (p: string, s: string) =>
+        new RegExp(`^${p.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.')}$`).test(s);
+      if (!wild(name, action)) continue;
+      const rules = typeof value === 'string' ? { '*': value } : value as Record<string, string>;
+      for (const [pattern, eff] of Object.entries(rules)) if (wild(pattern, resource)) result = eff;
+    }
+    return result;
+  }
+  const emitted = (src: string, id = 'watcher') =>
+    opencodeEmitter.emit(emptySetup({ agents: [parseAgent(src, id)] }))[0].contents;
+
+  test('read-only agent without the shell capability → no shell, no subagent, no edit; reads stay open', () => {
+    const c = emitted(AGENT_READONLY);
+    expect(effect(c, 'shell', 'echo x > trace.txt')).toBe('deny');
+    expect(effect(c, 'subagent', 'general')).toBe('deny');
+    expect(effect(c, 'automation.create', '*')).toBe('deny');
+    expect(effect(c, 'edit', 'a.txt')).toBe('deny');
+    expect(effect(c, 'read', 'src/a.ts')).toBe('allow');
+  });
+
+  // Code Mode (`execute`) reaches tools that ask for no permission; without it they are listed under these names.
+  test('read-only agent → no Code Mode, no worktree, session, browser or generation tool; MCP stays open', () => {
+    const c = emitted(AGENT_READONLY);
+    for (const tool of ['execute', 'opencode_worktree_create', 'opencode_session_move', 'browser', 'browser_click', 'classify', 'generate_image',
+      'cd', 'machine_copy', 'opencode_artifact_create'])
+      expect([tool, effect(c, tool, '*')]).toEqual([tool, 'deny']);
+    for (const tool of ['opencode_read_mcp_resource', 'docs_search', 'browsermcp_open']) expect([tool, effect(c, tool, '*')]).toEqual([tool, 'allow']);
+  });
+
+  test('a read scope does not reopen reading for a read-only agent without the read capability', () => {
+    const c = emitted(AGENT_READONLY.replace('[read]', '[search]').replace('write: []', 'read: ["src/**"]\n  write: []'));
+    expect(effect(c, 'read', 'src/a.ts')).toBe('deny');
+  });
+
+  test('read scope → reads inside, never a .env file it does not name, + WARN: searching is not limited by it', () => {
+    const warn = spyOnWarn();
+    const scoped = (list: string) => emitted(AGENT_READONLY.replace('[read]', '[read, search]').replace('write: []', `read: ${list}\n  write: []`));
+    const [c, named] = [scoped('["src/**"]'), scoped('["src/.env"]')];
+    warn.restore();
+    expect(['src/a.ts', 'b.ts', 'src/.env', 'src/.env.local'].map((f) => effect(c, 'read', f))).toEqual(['allow', 'deny', 'deny', 'deny']);
+    expect(effect(named, 'read', 'src/.env')).toBe('allow');
+    expect(warn.calls.filter((m) => m.includes('read scope') && m.includes('search')).length).toBe(2);
+  });
+
+  test('naming one .env file opens that one only; a pattern that starts with "*" opens none → WARN', () => {
+    const warn = spyOnWarn();
+    const c = emitted(AGENT_READONLY.replace('write: []', 'read: ["src/**", ".env.example", "src/.environment/**", "**/*.env.ts"]\n  write: []'));
+    warn.restore();
+    expect(['.env.example', 'src/a.ts', 'src/.env', 'src/.environment/.env', 'src/a.env.ts', '/x/a.env.ts'].map((f) => effect(c, 'read', f)))
+      .toEqual(['allow', 'allow', 'deny', 'deny', 'deny', 'deny']);
+    expect(warn.calls.filter((m) => m.includes('.env') && m.includes('"**/*.env.ts"')).length).toBe(1);
+  });
+
+  test('a .env pattern that ends with a wildcard names the .env files too', () => {
+    const warn = spyOnWarn();
+    const c = emitted(AGENT_READONLY.replace('write: []', 'read: ["src/.env*", "**/.env*"]\n  write: []'));
+    warn.restore();
+    expect(['src/.env', 'src/.env.local', 'lib/.env', '/x/.env'].map((f) => effect(c, 'read', f))).toEqual(['allow', 'allow', 'deny', 'deny']);
+    expect(warn.calls.filter((m) => m.includes('"**/.env*"')).length).toBe(1);
+  });
+
+  test('a pattern that starts with "*" stays inside the project (its "*" matches "/"), an absolute one is kept', () => {
+    const warn = spyOnWarn();
+    const c = emitted(AGENT_READONLY.replace('write: []', 'write: ["/srv/out/**", "**/*.test.ts"]').replace('edit: []', 'edit: ["/srv/out/**", "**/*.test.ts"]'));
+    warn.restore();
+    expect(['src/a.test.ts', '/etc/a.test.ts', 'C:/x/a.test.ts', '/srv/out/a.txt'].map((f) => effect(c, 'edit', f)))
+      .toEqual(['allow', 'deny', 'deny', 'allow']);
+  });
+
+  test('a scope on one of write and edit limits the other too → WARN', () => {
+    const warn = spyOnWarn();
+    const c = emitted(AGENT_READONLY.replace('write: []', 'write: ["**"]').replace('edit: []', 'edit: ["docs/**"]'));
+    warn.restore();
+    expect(effect(c, 'edit', 'src/a.ts')).toBe('deny');
+    expect(warn.calls.some((m) => m.includes('"watcher"') && m.includes('also limits write'))).toBe(true);
+  });
+
+  test('read-only agent with shell, search and web → those tools stay open, edits and subagents do not', () => {
+    const c = emitted(AGENT_READONLY.replace('[read]', '[read, search, shell, web]'));
+    for (const tool of ['read', 'shell', 'grep', 'glob', 'webfetch', 'websearch', 'external_directory'])
+      expect([tool, effect(c, tool, 'x')]).toEqual([tool, 'allow']);
+    for (const tool of ['edit', 'subagent', 'automation.create']) expect([tool, effect(c, tool, 'x')]).toEqual([tool, 'deny']);
+  });
+
+  test('read-only agent whose capabilities name no usable tool → floored to read + WARN (as on Claude Code)', () => {
+    const warn = spyOnWarn();
+    const c = emitted(AGENT_READONLY.replace('[read]', '[]'));
+    warn.restore();
+    expect(effect(c, 'read', 'a')).toBe('allow');
+    expect(effect(c, 'shell', 'ls')).toBe('deny');
+    expect(warn.calls.some((m) => m.includes('"watcher"') && m.includes('floored'))).toBe(true);
+  });
+
+  test('path scope → writes inside, denied elsewhere, and a WARN: the shell is not limited by it', () => {
+    const warn = spyOnWarn();
+    const c = emitted(AGENT_READONLY.replace('write: []', 'write: ["docs/plans/**"]').replace('edit: []', 'edit: ["docs/plans/**"]'));
+    warn.restore();
+    expect(effect(c, 'edit', 'docs/plans/a.md')).toBe('allow');
+    expect(effect(c, 'edit', 'src/a.ts')).toBe('deny');
+    expect(effect(c, 'edit', '/etc/x')).toBe('deny');
+    expect(warn.calls.some((m) => m.includes('"watcher"') && m.includes('path scope') && m.includes('shell'))).toBe(true);
+  });
+
+  test('write and edit declare different scopes → only the common patterns, + WARN (one opencode action for both)', () => {
+    const warn = spyOnWarn();
+    const c = emitted(AGENT_READONLY.replace('write: []', 'write: ["a/**", "c/**"]').replace('edit: []', 'edit: ["b/**", "c/**"]'));
+    const none = emitted(AGENT_READONLY.replace('edit: []', 'edit: ["b/**"]'));
+    warn.restore();
+    expect(['a/x', 'b/x', 'c/x'].map((f) => effect(c, 'edit', f))).toEqual(['deny', 'deny', 'allow']);
+    expect(effect(none, 'edit', 'b/x')).toBe('deny');
+    expect(warn.calls.filter((m) => m.includes('different scopes')).length).toBe(2);
+    expect(warn.calls.filter((m) => m.includes('no pattern in common')).length).toBe(1);
+  });
+
+  test('the pattern "*" never opens the whole tree (opencode reads it as "everything")', () => {
+    const warn = spyOnWarn();
+    const c = emitted(AGENT_READONLY.replace('write: []', 'write: ["*"]').replace('edit: []', 'edit: ["*"]'));
+    warn.restore();
+    expect(effect(c, 'edit', 'src/a.ts')).toBe('deny');
+    expect(warn.calls.some((m) => m.includes('"*"'))).toBe(true);
   });
 
   const AGENT_PATH_SCOPE = `---
@@ -174,7 +296,7 @@ body`;
     const setup = emptySetup({ agents: [a] });
     const [file] = opencodeEmitter.emit(setup);
     expect(file.contents).toContain(
-      'permission:\n  edit:\n    "src/**/*.ts": allow\n    "docs/**": allow\n    "*": deny',
+      'permission:\n  edit:\n    "*": deny\n    "src/**/*.ts": allow\n    "docs/**": allow',
     );
   });
 
@@ -191,6 +313,41 @@ body`;
     const setup = emptySetup({ agents: [a] });
     const [file] = opencodeEmitter.emit(setup);
     expect(file.contents).not.toContain('permission:');
+  });
+});
+
+// ─── 2bis. Hook bodies opencode cannot load (no `evaluate` export) ────────────
+
+describe('opencodeEmitter: hook body without an `evaluate` export → WARN', () => {
+  const hook = (impl: string, extra = ''): Hook =>
+    ({ ...parseHook(`id = "guard"\nevent = "pre-tool"\nmatch = ["shell"]\n${extra}`, 'guard'), impl });
+  const warnings = (h: Hook) => {
+    const warn = spyOnWarn();
+    opencodeEmitter.emit(emptySetup({ hooks: [h] }));
+    warn.restore();
+    return warn.calls.filter((m) => m.includes('"guard"') && m.includes('evaluate'));
+  };
+
+  test.each([
+    ['a script that only reads stdin', 'process.exit(2);\n'],
+    ['a private function', 'function evaluate() {}\n'],
+    ['a line comment', '// export function evaluate() {}\n'],
+    ['a block comment', '/*\nexport function evaluate() {}\n*/\n'],
+    ['exported under another name', 'export { evaluate as run };\n'],
+    ['another name with the same start', 'export function evaluateAll() {}\n'],
+  ])('%s → one WARN', (_label, impl) => { expect(warnings(hook(impl)).length).toBe(1); });
+
+  test.each([
+    ['function', 'export function evaluate(p) {}\n'],
+    ['async function', 'const a = "**/*.ts";\nexport async function evaluate(p) {}\n'],
+    ['const', 'export const evaluate = () => ({ block: false });\n'],
+    ['list', 'export {\n  main,\n  evaluate,\n};\n'],
+    ['renamed', 'export { check as evaluate };\n'],
+    ['minified', 'var a=1;export{a as evaluate};'],
+  ])('%s → no WARN', (_label, impl) => { expect(warnings(hook(impl))).toEqual([]); });
+
+  test('a hook that does not target opencode → no WARN', () => {
+    expect(warnings(hook('process.exit(2);\n', 'targets = ["claude-code"]'))).toEqual([]);
   });
 });
 
@@ -473,5 +630,47 @@ describe('opencodeEmitter: guardrails memory → AGENTS.md', () => {
 describe('opencodeEmitter: effort — loss contract (capabilities())', () => {
   test('capabilities() does NOT contain the "effort" token (no neutral effort field on the opencode side)', () => {
     expect(opencodeEmitter.capabilities().has('effort')).toBe(false);
+  });
+});
+
+// ─── openai provider (policy declares `[tiers.openai]`) ──────────────────────
+
+describe('opencodeEmitter: provider chosen by the policy', () => {
+  const POLICY_OPENAI = parsePolicy(`
+default_provider = "anthropic"
+[tiers.anthropic]
+standard = "claude-sonnet-5-5"
+[tiers.github-copilot]
+standard = "github-copilot/claude-sonnet-4.5"
+[tiers.openai]
+fast = "gpt-6.2-sol-fast"
+standard = "gpt-6.2-sol"
+`);
+  const agent = (tier: string) => parseAgent(`---
+id: a
+description: "d"
+tier: ${tier}
+capabilities: [read]
+---
+body`, 'a');
+
+  test('a policy with `[tiers.openai]` resolves agents to the bare id prefixed with `openai/` (not github-copilot)', () => {
+    const [file] = opencodeEmitter.emit(emptySetup({ agents: [agent('fast')], policy: POLICY_OPENAI }));
+    expect(file.contents).toContain('model: openai/gpt-6.2-sol-fast\n');
+    expect(file.contents).not.toContain('github-copilot');
+  });
+
+  test('a tier absent from `[tiers.openai]` falls back to "standard" with a WARN naming openai', () => {
+    const warn = spyOnWarn();
+    try {
+      const [file] = opencodeEmitter.emit(emptySetup({ agents: [agent('deep')], policy: POLICY_OPENAI }));
+      expect(file.contents).toContain('model: openai/gpt-6.2-sol\n');
+      expect(warn.calls.some((c) => c.includes('tier "deep"') && c.includes('openai'))).toBe(true);
+    } finally { warn.restore(); }
+  });
+
+  test('a policy without `[tiers.openai]` keeps the legacy github-copilot resolution', () => {
+    const [file] = opencodeEmitter.emit(emptySetup({ agents: [agent('standard')] }));
+    expect(file.contents).toContain('model: github-copilot/claude-sonnet-4.5\n');
   });
 });

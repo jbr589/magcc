@@ -300,6 +300,7 @@ drifts: `bun test packages/cli/test/readme-loss-matrix.test.ts` (print the expec
 | `hook:match:enter-worktree` | Hook selector `enter-worktree` | yes | **no** | **no** |
 | `hook:match:invoke-skill` | Hook selector `invoke-skill` | yes | **no** | **no** |
 | `hook:match:launch-agent` | Hook selector `launch-agent` | yes | **no** | **no** |
+| `hook:on-failure-block` | Hook `on_failure = "block"` (a hook that cannot run blocks the action) | yes | **no** | **no** |
 | `memory:guardrails` | Always-loaded guardrails | yes | yes | yes |
 | `option:packages` | Emission option `packages` (extension packages) | **no** | **no** | yes |
 | `provenance-label` | Provenance label in the header of inherited entries | yes | yes | yes |
@@ -310,8 +311,25 @@ Finer points that a token cannot carry:
 - On pi, `tier`, `effort` and a tool allowlist are rendered for agents only. A command is a plain
   prompt template there, so those fields on a command are lost and reported
   (`magcc build examples/minimal` shows this warning for the `summarize` command).
-- On opencode, a read-only agent keeps its read-only mode and its path scope, but an explicit tool
-  allowlist and the reasoning effort are not translated.
+- On opencode, a tool allowlist is not rendered as such. A read-only agent is denied the shell, search
+  and web tools that its `capabilities` do not name, and the tools that act on their own: subagents,
+  scheduled commands, Code Mode, worktrees, sessions, browser, classification, media generation, and
+  the experimental artifacts and machines.
+  Skills, questions, MCP and plugin tools stay open to it: an allowlist would lift the denials you set
+  in your own opencode configuration. On a command, `capabilities` is lost. The reasoning effort is not translated.
+- On opencode, a path scope binds the editing tools only. An agent that keeps the shell, or that can
+  launch a subagent, can still write anywhere through them; the build says so for each such agent.
+  opencode has one permission for `write` and `edit`: when the two lists differ, only their common
+  patterns are allowed. Its `*` also matches `/`, so `docs/*.md` covers the subfolders of `docs`.
+  The patterns are `allow` rules, and the rules of an agent come after your own: inside its scope, an
+  agent also gets the paths that your global configuration denies. A `read` scope binds the read tool
+  only: searching can still show other files. It denies the `.env` files, unless a pattern that does
+  not start with a wildcard names them.
+- On opencode, a hook runs only if its body exports `evaluate(payload)`. The build warns when it sees
+  no such export: opencode would refuse the plugin and write it to its log only.
+- On Claude Code, a hook that cannot run (missing script, crash, timeout) lets the action through by
+  default. Set `on_failure = "block"` in the descriptor of a hook that guards something: version 2.1.295
+  or later then blocks. opencode and pi have no rendering for it, and the build reports it.
 - On Claude Code, a fine-grained per-agent path scope cannot be expressed; only the read-only mode
   is. A path-guard hook is the documented mitigation.
 - The emission option `packages` (extension packages for pi) is not part of the IR. It comes from

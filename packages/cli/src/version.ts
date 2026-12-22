@@ -1,2 +1,2 @@
 // Version of the published package; kept equal to `package.json` by the repository `check`.
-export const VERSION = '0.4.1';
+export const VERSION = '0.4.2';

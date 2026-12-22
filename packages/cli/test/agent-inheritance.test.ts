@@ -292,20 +292,21 @@ test('access: effect on isReadOnly — inherited non-empty edit ⇒ NOT read-onl
   expect(isReadOnly(flatAccess())).toBe(false);
 });
 
-test('access: effect on opencodePermission — write deny, inherited edit scope, read omitted (inherited permissive)', () => {
+test('access: effect on opencodePermission — write deny + inherited edit scope → both denied (opencode has one edit action), read omitted (inherited permissive)', () => {
   const perm = opencodePermission(flatAccess())!;
   expect(perm).toBeDefined();
   expect(perm.write).toBe('deny');
-  expect(perm.edit).toEqual({ 'src/**': 'allow', '*': 'deny' });
+  // An `edit` scope emitted after `write: deny` would reopen writing: only the common patterns stay.
+  expect(perm.edit).toBe('deny');
   // read=["**"] (inherited) is permissive by default → omitted from the output.
   expect(perm.read).toBeUndefined();
 });
 
-test('access: opencode emission carries the inherited scope (edit) + the overridden deny (write)', () => {
+test('access: opencode emission carries the overridden deny (write), never widened by the inherited scope (edit)', () => {
   const setup: Setup = { agents: [flatAccess()], policy };
   const [f] = opencodeEmitter.emit(setup);
   expect(f.contents).toContain('write: deny');
-  expect(f.contents).toContain('"src/**": allow');
+  expect(f.contents).not.toContain('"src/**": allow');
 });
 
 // ── The SAME flat agent is emitted to both targets ───────────────────────────

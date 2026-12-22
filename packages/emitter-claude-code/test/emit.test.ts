@@ -160,6 +160,24 @@ Does something.`, 'plain-cmd');
 
 // ─── 3. Read-only agent vs full access (tools:) ──────────────────────────────
 describe('3. Read-only agent vs full access', () => {
+  test('read-only agent with an empty resolved allowlist → tools: floored to Read + explicit WARN, never full access', () => {
+    const a = parseAgent(`---
+id: write-only
+description: "d"
+tier: standard
+capabilities: [write, edit]
+access:
+  write: []
+  edit: []
+---
+Body.`, 'write-only');
+    const warn = spyOnWarn();
+    let f;
+    try { [f] = claudeEmitter.emit(setupOf({ agents: [a] })); } finally { warn.restore(); }
+    expect(f.contents).toContain('tools: Read\n');
+    expect(warn.calls.some((c) => c.includes('"write-only"') && c.includes('floored'))).toBe(true);
+  });
+
   test('read-only agent (access.write=[] and edit=[]) → tools: allowlist WITHOUT Write/Edit, Bash kept', () => {
     const a = parseAgent(`---
 id: readonly-agent
@@ -353,6 +371,24 @@ contract = "block-on-exit-2"`;
     expect(settings.hooks.PreToolUse[0].matcher).toBe('Edit|Write');
     expect(settings.hooks.Stop[0].matcher).toBeUndefined();
   });
+
+  test('on_failure = "block" → "onFailure": "block" on that hook only', () => {
+    const guard: Hook = { ...parseHook(`${HOOK_PRE_TOML}\non_failure = "block"`, 'guard-write'), impl: hookPre.impl };
+    const files = claudeEmitter.emit(setupOf({ hooks: [guard, hookStop] }));
+    const settings = JSON.parse(files.find((f) => f.path === '.claude/settings.json')!.contents);
+    expect(settings.hooks.PreToolUse[0].hooks[0].onFailure).toBe('block');
+    expect('onFailure' in settings.hooks.Stop[0].hooks[0]).toBe(false);
+  });
+
+  test('on_failure = "block" on an event that cannot be blocked → WARN naming the hook and the event', () => {
+    const warn = spyOnWarn();
+    claudeEmitter.emit(setupOf({ hooks: [{ ...hookStop, onFailure: 'block' }, { ...hookPre, onFailure: 'block' }] }));
+    warn.restore();
+    const hits = warn.calls.filter((m) => m.includes('on_failure'));
+    expect(hits.length).toBe(1);
+    expect(hits[0]).toContain('"wrap-up"');
+    expect(hits[0]).toContain('"stop"');
+  });
 });
 
 // ─── 8. MCP → .mcp.json ───────────────────────────────────────────────────────
@@ -510,12 +546,12 @@ Body.`, 'apex-effort-agent');
     expect(claudeEmitter.capabilities().has('effort')).toBe(true);
   });
 
-  test('capabilities() NOT changed by the addition of the "apex" tier (no token for it: "apex" is a value of the existing "tier" vocabulary, not a feature; "provenance-label" is the token of IR-SPEC §11bis.11)', () => {
+  test('capabilities() is exactly this set ("apex" adds no token: it is a value of the existing "tier" vocabulary, not a feature; "provenance-label" is the token of IR-SPEC §11bis.11)', () => {
     expect([...claudeEmitter.capabilities()].sort()).toEqual([
       'access:readonly', 'agent', 'capabilities', 'command', 'effort',
       'event:post-tool', 'event:pre-tool', 'event:prompt-submit', 'event:session-end',
       'event:session-start', 'event:stop', 'hooks', 'mcp', 'memory:guardrails', 'provenance-label', 'tier',
-      'hook:match:ask-user', 'hook:match:launch-agent', 'hook:match:invoke-skill', 'hook:match:enter-worktree',
+      'hook:on-failure-block', 'hook:match:ask-user', 'hook:match:launch-agent', 'hook:match:invoke-skill', 'hook:match:enter-worktree',
     ].sort());
   });
 });
